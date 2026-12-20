@@ -1,0 +1,577 @@
+/* SPDX-License-Identifier: MIT
+ * Shared C99 constants, visibility/TLS macros, SIMD FMA macros, inline
+ * primitives, and internal cross-TU declarations for NMR2 C99 modules.
+ */
+
+#ifndef NMR_COMMON_H
+#define NMR_COMMON_H
+
+#include <math.h>
+#if !defined(__wasm__)
+#include <pthread.h>
+#endif
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#if !defined(__wasm__)
+#include <unistd.h>
+#endif
+#if defined(__AVX2__)
+#include <immintrin.h>
+#elif defined(__ARM_NEON)
+#include <arm_neon.h>
+#elif defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
+
+#if defined(__GNUC__) || defined(__clang__)
+#define NMR_API __attribute__((visibility("default")))
+#else
+#define NMR_API
+#endif
+
+#if defined(__wasm__)
+#define NMR_THREAD_LOCAL
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_THREADS__)
+#define NMR_THREAD_LOCAL _Thread_local
+#elif defined(__GNUC__) || defined(__clang__)
+#define NMR_THREAD_LOCAL __thread
+#else
+#error "Thread-local storage is required"
+#endif
+
+#define PROB_BITS 12u
+#define PROB_SCALE 4096u
+#define RANS_L (1u << 23)
+#define N_SYMS 65
+#define N_BANDS 6
+#define MAX_INLINE_MAG 31
+#define NMR_PI 3.14159265358979323846
+
+#if defined(__AVX2__)
+#if defined(__FMA__)
+#define MC_FMADD_PS(a, b, c) _mm256_fmadd_ps((a), (b), (c))
+#else
+#define MC_FMADD_PS(a, b, c) _mm256_add_ps(_mm256_mul_ps((a), (b)), (c))
+#endif
+#elif defined(__ARM_NEON)
+#if defined(__ARM_FEATURE_FMA) || defined(__aarch64__)
+#define MC_NEON_FMA(acc, a, b) vfmaq_f32((acc), (a), (b))
+#else
+#define MC_NEON_FMA(acc, a, b) vmlaq_f32((acc), (a), (b))
+#endif
+#elif defined(__wasm_simd128__)
+#define MC_WASM_FMA(acc, a, b) wasm_f32x4_add((acc), wasm_f32x4_mul((a), (b)))
+#endif
+
+typedef void (*nmr_work_fn)(int tid, int n_threads, void *ctx);
+
+typedef struct {
+    uint32_t mult;
+    uint32_t shift;
+} RcpDiv;
+
+typedef struct {
+    uint16_t p;
+    uint16_t n;
+} v3_prob_t;
+
+typedef struct {
+    v3_prob_t cbf[6];
+    v3_prob_t has_dc;
+    v3_prob_t has_ac;
+    v3_prob_t eob_pt[6];
+    v3_prob_t eob_extra[5][5];
+    v3_prob_t sig[N_BANDS];
+    v3_prob_t gt1[N_BANDS];
+    v3_prob_t gt2[N_BANDS];
+    v3_prob_t gt3[N_BANDS];
+    v3_prob_t gt4[N_BANDS];
+    v3_prob_t eg_prefix[4];
+    v3_prob_t dc_sig[3];
+    v3_prob_t dc_gt1[2];
+    v3_prob_t dc_gt2;
+    v3_prob_t dc_gt3;
+    v3_prob_t dc_gt4;
+} v3_ctx_t;
+
+/* Shared thread-pool and lookup-table symbols (defined in nmr_pool_tables.c). */
+#if defined(__wasm__)
+static inline int nmr_effective_thread_count(void) {
+    return 1;
+}
+
+static inline void nmr_pool_dispatch(nmr_work_fn fn, void *ctx, int requested_threads) {
+    (void)requested_threads;
+    fn(0, 1, ctx);
+}
+#else
+extern int nmr_effective_thread_count(void);
+extern void nmr_pool_dispatch(nmr_work_fn fn, void *ctx, int requested_threads);
+#endif
+
+extern const uint8_t ZIGZAG_UV[64];
+extern const uint8_t BAND_OF_ZIG[64];
+extern const uint8_t BAND_OF_NAT[64];
+extern const uint8_t V3_SHIFT_LUT[32];
+extern const float s_d8[8][8];
+
+#if !defined(NMR_DECODER_ONLY)
+extern RcpDiv s_rcp_div[PROB_SCALE + 1];
+extern double s_freq_bits[PROB_SCALE + 1];
+#if !defined(NMR_DISABLE_LEGACY_V12)
+extern double s_eob_mean[128];
+extern double s_eob_tail_mean[128];
+#endif
+#endif
+
+#if !defined(NMR_DISABLE_LEGACY_V12)
+extern double s_eob_tail_w[256][63];
+extern double s_eob_tail_sum[256];
+extern uint16_t s_eob_cdf[256][65];
+extern uint8_t s_eob_lut[256][PROB_SCALE];
+extern uint16_t s_nz_cdf[256][65];
+extern uint8_t s_nz_lut[256][PROB_SCALE];
+extern void ensure_legacy_v12_tables(void);
+#endif
+
+extern double s_laplace_offset_ratio[256];
+extern void ensure_laplace_table(void);
+extern void ensure_rans_tables(void);
+
+/* Shared internal CDF builders and spike-cache accessors (defined in rans_entropy.c). */
+extern void normalize_weights_to_cdf(const double *weights, int n_syms, uint16_t *cdf);
+#if !defined(NMR_DISABLE_LEGACY_V12)
+extern void build_nz_laplace_cdf(uint8_t alpha_q, uint16_t cdf[65]);
+#endif
+extern void build_bernoulli_cdf(uint8_t p1_q, uint16_t cdf[3]);
+#if !defined(NMR_DECODER_ONLY)
+extern const uint16_t *get_spike_laplace_cdf(uint8_t p0_q, uint8_t alpha_q);
+#endif
+extern void get_spike_laplace_cdf_lut(
+    uint8_t p0_q,
+    uint8_t alpha_q,
+    const uint16_t **cdf_out,
+    const uint8_t **lut_out
+);
+
+/* Shared block rANS v1/v2 entry points (defined in rans_entropy.c). */
+#if !defined(NMR_DECODER_ONLY) && !defined(NMR_DISABLE_LEGACY_V12)
+extern NMR_API int32_t rans_encode_blocks(
+    const int16_t *blocks,
+    int32_t channels,
+    int32_t bh,
+    int32_t bw,
+    int32_t dc_dpcm_2d,
+    const uint8_t *alpha_q_in,
+    uint8_t *out_buf,
+    int32_t out_cap
+);
+#endif
+#if !defined(NMR_DISABLE_LEGACY_V12)
+extern NMR_API int32_t rans_decode_blocks(
+    const uint8_t *in_buf,
+    int32_t in_len,
+    int32_t channels,
+    int32_t bh,
+    int32_t bw,
+    int16_t *out_blocks
+);
+#endif
+
+/* Shared internal 1D forward 8x8 DCT helper (defined in dct_rdoq.c). */
+#if !defined(NMR_DECODER_ONLY)
+extern void dct8_1d_fwd(const float x[8], float y[8]);
+#endif
+
+/* Shared motion reconstruction entry points (defined in mc_reconstruct.c). */
+typedef struct {
+    int32_t *mv4;
+    size_t mv4_cap;
+    void *h_edges;
+    size_t h_edges_cap;
+    void *v_edges;
+    size_t v_edges_cap;
+} mc_reconstruct_scratch_t;
+
+extern int32_t mc_reconstruct_scratch_reserve(
+    mc_reconstruct_scratch_t *scratch,
+    int32_t h,
+    int32_t w
+);
+
+extern NMR_API void mc_reconstruct_scratch_free(mc_reconstruct_scratch_t *scratch);
+
+extern NMR_API int32_t mc_reconstruct_f32_scratch(
+    const float *prev_chw,
+    int32_t c,
+    int32_t h,
+    int32_t w,
+    const int8_t *mvs_8,
+    const int8_t *split_flags,
+    const int8_t *sub_mv_deltas,
+    int32_t n_sub,
+    int32_t subpel_scale,
+    int32_t use_obmc,
+    float *out_chw,
+    mc_reconstruct_scratch_t *scratch
+);
+
+extern NMR_API int32_t mc_reconstruct_f32(
+    const float *prev_chw,
+    int32_t c,
+    int32_t h,
+    int32_t w,
+    const int8_t *mvs_8,
+    const int8_t *split_flags,
+    const int8_t *sub_mv_deltas,
+    int32_t n_sub,
+    int32_t subpel_scale,
+    int32_t use_obmc,
+    float *out_chw
+);
+
+/* Shared cross-TU decoder entry points (defined in rans_v3.c, rans_streams.c, dct_rdoq.c, klt_c99.c). */
+extern NMR_API int32_t rans_decode_blocks_2d(
+    const uint8_t *in_buf,
+    int32_t in_len,
+    int32_t channels,
+    int32_t bh,
+    int32_t bw,
+    int16_t *out_blocks
+);
+extern NMR_API int32_t rans_decode_blocks_2d_with_alphas(
+    const uint8_t *in_buf,
+    int32_t in_len,
+    int32_t channels,
+    int32_t bh,
+    int32_t bw,
+    int16_t *out_blocks,
+    float *out_alphas
+);
+extern NMR_API int32_t rans_decode_int8_stream(
+    const uint8_t *in_buf,
+    int32_t in_len,
+    int32_t n_vals,
+    int8_t *out_vals
+);
+extern NMR_API int32_t rans_decode_split_flags(
+    const uint8_t *in_buf,
+    int32_t in_len,
+    int32_t n_vals,
+    int8_t *out_vals
+);
+extern NMR_API int32_t nmr_decode_mv8_1d(
+    const int8_t *dmv8,
+    int32_t gh,
+    int32_t gw,
+    int8_t *out_mvs
+);
+extern NMR_API int32_t nmr_decode_mv8_2d_median(
+    const int8_t *dmv8,
+    int32_t gh,
+    int32_t gw,
+    int8_t *out_mvs
+);
+extern NMR_API int32_t nmr_derive_rans_band_alphas(
+    const int16_t *blocks,
+    int32_t channels,
+    int32_t n_blocks,
+    float *out_alphas
+);
+extern NMR_API int32_t nmr_extract_rans_band_alphas(
+    const uint8_t *payload,
+    int32_t payload_len,
+    int32_t channels,
+    float *out_alphas
+);
+extern NMR_API int32_t nmr_dequantize_v2_blocks(
+    const int16_t *q_blocks,
+    int32_t channels,
+    int32_t bh,
+    int32_t bw,
+    double step,
+    const float *alphas,
+    int32_t is_i_chunk,
+    float *out_rec
+);
+extern NMR_API int32_t nmr_idct8_2d_cpu(
+    const float *blks,
+    int32_t c,
+    int32_t bh,
+    int32_t bw,
+    int32_t h,
+    int32_t w,
+    float *out_chw
+);
+extern NMR_API int32_t nmr_klt_unproject_f32(
+    const float *mat,
+    const float *z,
+    const float *means,
+    int32_t channels,
+    int64_t n_spatial,
+    int64_t ch_stride,
+    float *out
+);
+
+/* Unified stateful NMR2 (.nmrl v2) decoder API (defined in nmr_decoder.c). */
+typedef struct nmr_decoder nmr_decoder_t;
+
+typedef struct {
+    int32_t version;
+    int32_t quality;
+    int32_t flags;
+    int32_t channels;
+    int32_t fps_num;
+    int32_t fps_den;
+    int32_t rgb_width;
+    int32_t rgb_height;
+    int32_t n_rgb_frames;
+    int32_t n_chunks;
+    int32_t lat_h;
+    int32_t lat_w;
+    int32_t prompt_offset;
+    int32_t prompt_len;
+    int32_t meta_offset;
+    int32_t meta_len;
+    int32_t payload_offset;
+    int32_t total_bytes;
+} nmr_header_info_t;
+
+extern NMR_API nmr_decoder_t *nmr_decoder_init(const uint8_t *buf, int32_t len);
+extern NMR_API nmr_decoder_t *nmr_decoder_init_live(const uint8_t *buf, int32_t len);
+extern NMR_API int32_t nmr_decoder_decode_chunk(
+    nmr_decoder_t *dec,
+    const uint8_t *chunk,
+    int32_t chunk_len,
+    int32_t unproject,
+    float *out_chw
+);
+extern NMR_API int32_t nmr_decoder_reset(
+    nmr_decoder_t *dec,
+    const float *means,
+    const float *klt_u
+);
+extern NMR_API void nmr_decoder_destroy(nmr_decoder_t *dec);
+
+/* Header metadata and state accessors for nmr_decoder_t. */
+extern NMR_API int32_t nmr_decoder_get_header_info(
+    const nmr_decoder_t *dec,
+    nmr_header_info_t *out_info
+);
+extern NMR_API int32_t nmr_decoder_get_chunk_offset(const nmr_decoder_t *dec, int32_t chunk_idx);
+extern NMR_API int32_t nmr_decoder_get_chunk_length(const nmr_decoder_t *dec, int32_t chunk_idx);
+extern NMR_API const float *nmr_decoder_get_means(const nmr_decoder_t *dec);
+extern NMR_API const float *nmr_decoder_get_scales(const nmr_decoder_t *dec);
+extern NMR_API const float *nmr_decoder_get_klt_u(const nmr_decoder_t *dec);
+extern NMR_API const float *nmr_decoder_get_klt_inv_w(const nmr_decoder_t *dec);
+extern NMR_API const float *nmr_decoder_get_z_hat_prev(const nmr_decoder_t *dec);
+
+/* Shared inline rANS and scalar primitives. */
+#if !defined(NMR_DECODER_ONLY)
+static inline void rans_enc_put(
+    uint32_t *state, uint16_t start, uint16_t freq, uint8_t **ptr
+) {
+    uint32_t x_max = ((RANS_L >> PROB_BITS) << 8) * (uint32_t)freq;
+    uint32_t s = *state;
+    while (s >= x_max) {
+        *(--(*ptr)) = (uint8_t)(s & 0xFFu);
+        s >>= 8;
+    }
+    RcpDiv d = s_rcp_div[freq];
+    uint32_t q = (uint32_t)(((uint64_t)s * (uint64_t)d.mult) >> d.shift);
+    uint32_t r = s - q * (uint32_t)freq;
+    *state = (q << PROB_BITS) + r + (uint32_t)start;
+}
+
+static inline void rans_enc_flush(uint32_t state, uint8_t **ptr) {
+    *(--(*ptr)) = (uint8_t)(state & 0xFFu);
+    *(--(*ptr)) = (uint8_t)((state >> 8) & 0xFFu);
+    *(--(*ptr)) = (uint8_t)((state >> 16) & 0xFFu);
+    *(--(*ptr)) = (uint8_t)((state >> 24) & 0xFFu);
+}
+#endif
+
+static inline uint32_t rans_dec_init(const uint8_t **ptr) {
+    const uint8_t *p = *ptr;
+    uint32_t s = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+                 ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+    *ptr = p + 4;
+    return s;
+}
+
+static inline void build_sym_lut(const uint16_t *cdf, int n_syms, uint8_t lut[PROB_SCALE]) {
+    for (int s = 0; s < n_syms; ++s) {
+        uint16_t start = cdf[s];
+        uint16_t freq = (uint16_t)(cdf[s + 1] - start);
+        memset(lut + start, (uint8_t)s, (size_t)freq);
+    }
+}
+
+static inline uint16_t rans_dec_bit(
+    uint32_t *state, const uint16_t cdf[3], const uint8_t **ptr, const uint8_t *end
+) {
+    uint32_t s = *state;
+    uint32_t cf = s & (PROB_SCALE - 1u);
+    uint16_t sym = (cf >= cdf[1]) ? 1u : 0u;
+    uint32_t start = cdf[sym];
+    uint32_t freq = cdf[sym + 1] - start;
+    s = freq * (s >> PROB_BITS) + (cf - start);
+    while (s < RANS_L && *ptr < end) {
+        s = (s << 8) | (uint32_t)(*(*ptr)++);
+    }
+    *state = s;
+    return sym;
+}
+
+static inline uint16_t val_to_sym(int16_t v) {
+    if (v == 0) return 0;
+    int av = v < 0 ? -(int)v : (int)v;
+    if (av <= MAX_INLINE_MAG) {
+        return (uint16_t)(2 * av - (v > 0 ? 1 : 0));
+    }
+    return v > 0 ? 63u : 64u;
+}
+
+static inline uint16_t rans_dec_spike_sym(
+    uint32_t *state,
+    uint32_t f0,
+    const uint16_t *cdf,
+    const uint8_t *lut,
+    const uint8_t **ptr,
+    const uint8_t *end
+) {
+    uint32_t s = *state;
+    const uint8_t *p = *ptr;
+    uint32_t slot = s & (PROB_SCALE - 1u);
+    if (slot < f0) {
+        s = f0 * (s >> PROB_BITS) + slot;
+        while (s < RANS_L && p < end) {
+            s = (s << 8) | (uint32_t)(*p++);
+        }
+        *state = s;
+        *ptr = p;
+        return 0u;
+    }
+    uint16_t sym = (uint16_t)lut[slot];
+    uint32_t start = cdf[sym];
+    uint32_t freq = cdf[sym + 1] - start;
+    s = freq * (s >> PROB_BITS) + (slot - start);
+    while (s < RANS_L && p < end) {
+        s = (s << 8) | (uint32_t)(*p++);
+    }
+    *state = s;
+    *ptr = p;
+    return sym;
+}
+
+static inline int32_t mc_clamp_i32(int32_t v, int32_t lo, int32_t hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static inline int16_t clamp_i16_sym(float v) {
+    if (v >= 32767.0f) return 32767;
+    if (v <= -32767.0f) return -32767;
+    return (int16_t)v;
+}
+
+static inline void v3_prob_update(v3_prob_t *prob, uint32_t bit) {
+    uint32_t p1 = prob->p;
+    uint32_t n = prob->n;
+    int sh = (int)V3_SHIFT_LUT[n];
+    if (bit) {
+        p1 += (PROB_SCALE - p1) >> sh;
+        if (p1 > PROB_SCALE - 1u) p1 = PROB_SCALE - 1u;
+    } else {
+        p1 -= p1 >> sh;
+        if (p1 < 1u) p1 = 1u;
+    }
+    prob->p = (uint16_t)p1;
+    prob->n = (uint16_t)(n + (n < 31u));
+}
+
+static inline void v3_ctx_reset(v3_ctx_t *ctx) {
+    v3_prob_t *p = (v3_prob_t *)ctx;
+    size_t n = sizeof(*ctx) / sizeof(v3_prob_t);
+    for (size_t i = 0; i < n; ++i) {
+        p[i].p = (uint16_t)(PROB_SCALE >> 1);
+        p[i].n = 0u;
+    }
+}
+
+static inline int v3_eob_to_pt(int eob) {
+    if (eob >= 32) return 6;
+    if (eob >= 16) return 5;
+    if (eob >= 8) return 4;
+    if (eob >= 4) return 3;
+    if (eob >= 2) return 2;
+    if (eob >= 1) return 1;
+    return 0;
+}
+
+static inline int32_t v3_dc_pred_avg(int32_t l, int32_t t) {
+    int32_t s = l + t;
+    return (s >= 0) ? (s >> 1) : -((-s) >> 1);
+}
+
+static inline int32_t v3_dc_predict(
+    const int16_t *ch_base, int32_t by, int32_t bx, int32_t bw, int *out_act
+) {
+    int32_t idx = by * bw + bx;
+    if (by == 0 && bx == 0) {
+        *out_act = 0;
+        return 0;
+    }
+    if (by == 0) {
+        int32_t l = (int32_t)ch_base[(size_t)(idx - 1) * 64u];
+        *out_act = (l != 0) ? 1 : 0;
+        return l;
+    }
+    if (bx == 0) {
+        int32_t t = (int32_t)ch_base[(size_t)(idx - bw) * 64u];
+        *out_act = (t != 0) ? 1 : 0;
+        return t;
+    }
+    int32_t l = (int32_t)ch_base[(size_t)(idx - 1) * 64u];
+    int32_t t = (int32_t)ch_base[(size_t)(idx - bw) * 64u];
+    *out_act = (l != 0 ? 1 : 0) + (t != 0 ? 1 : 0);
+    return v3_dc_pred_avg(l, t);
+}
+
+static inline uint8_t nmr_laplace_alpha_q_mle(double nz_abs_sum, int64_t nz_cnt) {
+    if (nz_cnt <= 0) return 64u;
+    double mean_excess = (nz_abs_sum / (double)nz_cnt) - 1.0;
+    double a = mean_excess / (1.0 + mean_excess);
+    int aq = (int)llround(a * 255.0);
+    if (aq < 8) aq = 8;
+    if (aq > 252) aq = 252;
+    return (uint8_t)aq;
+}
+
+static inline void nmr_finalize_channel_alphas(
+    const int64_t b_nzcnt[N_BANDS],
+    const int64_t b_nz_abs[N_BANDS],
+    float *ch_alphas
+) {
+    for (int bd = 0; bd < N_BANDS; ++bd) {
+        uint8_t aq = nmr_laplace_alpha_q_mle((double)b_nz_abs[bd], b_nzcnt[bd]);
+        ch_alphas[bd] = (float)((double)aq / 255.0);
+    }
+}
+
+static inline double nmr_laplace_mmse_offset(double step, double alpha) {
+    if (alpha < 1e-3) alpha = 1e-3;
+    if (alpha > 0.996) alpha = 0.996;
+    double ratio = -log(alpha);
+    if (ratio < 1e-3) ratio = 1e-3;
+    if (ratio > 40.0) ratio = 40.0;
+    double b_hat = step / ratio;
+    double offset = b_hat - step / expm1(ratio);
+    double lo = 0.05 * step;
+    double hi = 0.50 * step;
+    if (offset < lo) offset = lo;
+    if (offset > hi) offset = hi;
+    return offset;
+}
+
+#endif /* NMR_COMMON_H */

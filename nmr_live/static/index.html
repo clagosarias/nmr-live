@@ -1,0 +1,551 @@
+<!DOCTYPE html>
+<html lang="en" data-default-decoder="lighttae">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>NMR Live — Neural Video Studio</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect x='2' y='2' width='24' height='24' rx='7' fill='%230c1018' stroke='%2338bdf8' stroke-width='2'/%3E%3Cpath d='M8 18.5V9.5L14 14.5L20 9.5V18.5' stroke='%2338bdf8' stroke-width='2.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+        <rect x="2" y="2" width="24" height="24" rx="8" fill="url(#nmrG)" fill-opacity="0.16" stroke="url(#nmrG)" stroke-width="1.5"/>
+        <path d="M8.5 18.5V9.5L14 14.5L19.5 9.5V18.5" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="14" cy="14.5" r="1.7" fill="#a78bfa"/>
+        <defs>
+          <linearGradient id="nmrG" x1="2" y1="2" x2="26" y2="26">
+            <stop stop-color="#38bdf8"/>
+            <stop offset="1" stop-color="#a78bfa"/>
+          </linearGradient>
+        </defs>
+      </svg>
+      <span class="brand-name">NMR Live</span>
+    </div>
+
+    <nav class="mode-nav" role="tablist" aria-label="Studio Workspace">
+      <button class="mode-pill active" data-mode="watch" role="tab">Watch</button>
+      <button class="mode-pill" data-mode="create" role="tab">Live Studio</button>
+      <button class="mode-pill" data-mode="morph" role="tab">Scene Morph</button>
+      <button class="mode-pill" data-mode="bench" role="tab">Benchmarks</button>
+    </nav>
+
+    <div class="topbar-right">
+      <button class="help-pill" id="guideBtn" title="How NMR Live zero-pixel streaming works">
+        <span class="help-q">?</span>
+        <span>How It Works</span>
+      </button>
+      <div class="engine-anchor">
+        <button class="engine-pill" id="transportBtn" title="Switch between auto-detected client WASM/WebGPU raw .nmrl decoding and server-decoded frames">
+          <span class="engine-prefix">Transport ·</span>
+          <span id="transportLabel">Auto</span>
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M4.5 6.5L8 10L11.5 6.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <div class="popover hidden" id="transportPopover">
+          <div class="pop-title">Decode Transport</div>
+          <p class="pop-note" style="padding: 0 6px 4px;">Auto-detects browser WASM + WebGPU LightTAE v2 for raw .nmrl streams, falling back to server frames when needed.</p>
+          <button class="pop-option active" data-transport="auto">
+            <div class="pop-opt-head"><span>Auto</span><span class="tag rec" id="transportAutoTag">Detecting</span></div>
+            <div class="pop-opt-sub">Client raw .nmrl on WebGPU/WASM; auto server fallback</div>
+          </button>
+          <button class="pop-option" data-transport="client">
+            <div class="pop-opt-head"><span>Client Raw NMRL</span><span class="tag">Zero-JPEG</span></div>
+            <div class="pop-opt-sub">Fetch /api/stream/raw &amp; /api/live/stream/nmrl in worker</div>
+          </button>
+          <button class="pop-option" data-transport="server">
+            <div class="pop-opt-head"><span>Server Frames</span><span class="tag">Fallback</span></div>
+            <div class="pop-opt-sub">Stream server-decoded frames (/api/stream/frames/bin)</div>
+          </button>
+        </div>
+      </div>
+      <div class="engine-anchor">
+        <button class="engine-pill" id="engineBtn" title="Hot-swap the Apple Silicon MLX neural decoder rendering pixels from this .nmrl stream">
+          <span class="status-dot" id="statusDot"></span>
+          <span class="engine-prefix">Decoder ·</span>
+          <span id="engineLabel">LightTAE v2</span>
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M4.5 6.5L8 10L11.5 6.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <div class="popover hidden" id="enginePopover">
+          <div class="pop-title">Playback Engine (Apple Silicon MLX)</div>
+          <p class="pop-note" style="padding: 0 6px 4px;">Hot-swaps the neural decoder rendering pixels from the same .nmrl latents — zero re-download.</p>
+          <button class="pop-option active" data-dec="lighttae">
+            <div class="pop-opt-head"><span>LightTAE v2</span><span class="tag rec">Fast · Default</span></div>
+            <div class="pop-opt-sub">Real-time causal decoder (~23–54 fps)</div>
+          </button>
+          <button class="pop-option" data-dec="lightvae_pro">
+            <div class="pop-opt-head"><span>LightVAE-Pro</span><span class="tag">High Detail</span></div>
+            <div class="pop-opt-sub">Full-depth TLR · 179 MB · ~3 fps on M4</div>
+          </button>
+          <button class="pop-option" data-dec="lightvae">
+            <div class="pop-opt-head"><span>LightVAE 3D</span><span class="tag">Pruned</span></div>
+            <div class="pop-opt-sub">Pruned 3D causal decoder (~5–8 fps)</div>
+          </button>
+          <button class="pop-option" data-dec="taehv">
+            <div class="pop-opt-head"><span>TAEHV</span><span class="tag">Lightweight</span></div>
+            <div class="pop-opt-sub">Compact tiny autoencoder (~23–35 fps)</div>
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="studio-shell">
+    <!-- Hero Cinema Player -->
+    <section class="player-column">
+      <div class="cinema-stage" id="cinemaStage">
+        <div class="canvas-wrap" id="canvasWrap">
+          <canvas id="canvas" width="832" height="448"></canvas>
+
+          <div class="live-badge hidden" id="liveBadge">
+            <span class="pulse-dot"></span> LIVE
+          </div>
+
+          <div class="hud-pill" id="hudPill">
+            <span id="hudFps">-- fps</span>
+            <span class="dot">·</span>
+            <span id="hudKbps">-- kbps</span>
+            <span class="dot">·</span>
+            <span id="hudRes">--</span>
+          </div>
+
+          <!-- Interactive Split Compare Wipe -->
+          <div class="wipe-layer hidden" id="wipeLayer">
+            <div class="wipe-tag left" id="wipeLeftBadge">Baseline</div>
+            <div class="wipe-tag right" id="wipeRightBadge">Current</div>
+            <div class="wipe-line" id="wipeDivider" style="left: 50%;">
+              <div class="wipe-knob" title="Drag to compare">
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
+                  <path d="M5 4L1.5 8L5 12V4ZM11 4V12L14.5 8L11 4Z"/>
+                </svg>
+              </div>
+            </div>
+          </div>
+
+          <!-- Inline Stage Error Recovery Overlay -->
+          <div class="stage-error-overlay hidden" id="stageErrorOverlay" role="alert" aria-live="assertive">
+            <div class="stage-error-card">
+              <div class="stage-error-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="9"></circle>
+                  <line x1="12" y1="8" x2="12" y2="12"></line>
+                  <line x1="12" y1="16" x2="12.01" y2="16"></line>
+                </svg>
+              </div>
+              <h2 class="stage-error-title" id="stageErrorTitle">Stream playback interrupted</h2>
+              <p class="stage-error-detail" id="stageErrorDetail">Unable to load latent stream. Check the server connection and try again.</p>
+              <div class="stage-error-actions">
+                <button class="stage-error-retry" id="stageErrorRetryBtn" type="button">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+                    <polyline points="21 3 21 9 15 9"></polyline>
+                  </svg>
+                  <span>Retry Stream</span>
+                </button>
+                <button class="stage-error-dismiss" id="stageErrorDismissBtn" type="button">Dismiss</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sleek Two-Row Cinema Control Dock -->
+      <div class="player-dock">
+        <div class="timeline-row">
+          <input id="scrubber" class="scrubber" type="range" min="0" max="0" value="0" aria-label="Video timeline" />
+          <span class="timecode" id="timecode">0:00 / 0:00</span>
+        </div>
+
+        <div class="controls-row">
+          <div class="ctrl-group">
+            <button class="icon-btn play" id="playPauseBtn" title="Play / Pause" aria-label="Play or Pause">
+              <svg id="playIcon" viewBox="0 0 20 20" width="16" height="16" fill="currentColor">
+                <rect x="4.5" y="4" width="3.8" height="12" rx="1"/>
+                <rect x="11.7" y="4" width="3.8" height="12" rx="1"/>
+              </svg>
+            </button>
+            <button class="icon-btn" id="restartBtn" title="Restart video" aria-label="Restart">
+              <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4.5 9.5a6 6 0 1 1 1.7 4.2"/>
+                <path d="M4.5 5.5v4h4"/>
+              </svg>
+            </button>
+            <button class="pill-toggle" id="slowmoBtn" title="Smoothly doubles frame count directly in latent space (0 extra download)">2× Slow-Mo</button>
+
+            <div class="look-anchor">
+              <button class="pill-toggle" id="lookBtn" title="Adjust brightness contrast & color warmth live">Look</button>
+              <div class="popover look-pop hidden" id="lookPopover">
+                <div class="pop-head">
+                  <span>Adjust Look</span>
+                  <button class="text-link" id="resetLabBtn">Reset</button>
+                </div>
+                <p class="pop-note">Color grades in latent space with zero re-encoding.</p>
+                <label class="range-field">
+                  <div class="range-meta"><span>Contrast</span><span id="contrastVal">1.00</span></div>
+                  <input id="contrastSlider" type="range" min="0.50" max="1.80" step="0.05" value="1.00" />
+                </label>
+                <label class="range-field">
+                  <div class="range-meta"><span>Warmth</span><span id="warmthVal">0.00</span></div>
+                  <input id="warmthSlider" type="range" min="-1.00" max="1.00" step="0.05" value="0.00" />
+                </label>
+              </div>
+            </div>
+
+            <div class="look-anchor">
+              <button class="pill-toggle active" id="enhanceBtn" title="Client-side 2× HD upscaling on Apple Silicon (0 extra wire bytes)">HD 2× · CAS</button>
+              <div class="popover look-pop hidden" id="enhancePopover">
+                <div class="pop-title">Client HD 2× Detail Enhancer</div>
+                <button class="pop-option" data-enh="off">
+                  <div class="pop-opt-head"><span>Native 1×</span><span class="tag">Off</span></div>
+                  <div class="pop-opt-sub">Direct decoded resolution from VAE</div>
+                </button>
+                <button class="pop-option active" data-enh="fast">
+                  <div class="pop-opt-head"><span>HD 2× · Fast CAS</span><span class="tag rec">Real-time</span></div>
+                  <div class="pop-opt-sub">Bicubic 2× + MLX FidelityFX sharpening (~190 fps)</div>
+                </button>
+                <button class="pop-option" data-enh="neural">
+                  <div class="pop-opt-head"><span>HD 2× · Neural SR</span><span class="tag">Crisp</span></div>
+                  <div class="pop-opt-sub">MLX 2× Nomos Compact super-res (~1.2 MB weights)</div>
+                </button>
+              </div>
+            </div>
+
+            <button class="pill-toggle" id="compareBtn" title="Drag a split-screen slider across the video">Split Compare</button>
+            <select id="compareMode" class="soft-select hidden" title="Compare baseline" aria-label="Compare baseline">
+              <option value="taehv">vs TAEHV</option>
+              <option value="lighttae">vs LightTAE v2</option>
+              <option value="lightvae_pro">vs LightVAE-Pro</option>
+              <option value="lightvae">vs LightVAE 3D</option>
+              <option value="ref">vs Original (Uncompressed)</option>
+              <option value="native">vs Native 1× (No Enhance)</option>
+            </select>
+          </div>
+
+          <div class="quality-dock">
+            <span class="dock-label" id="qualityLabel">Quality</span>
+            <div class="tier-group" id="tierGroup">
+              <button class="tier-btn" data-q="1" title="Q1 · Draft (Smallest bandwidth)">Q1</button>
+              <button class="tier-btn" data-q="2" title="Q2 · Light">Q2</button>
+              <button class="tier-btn active" data-q="3" title="Q3 · Balanced (Default)">Q3</button>
+              <button class="tier-btn" data-q="4" title="Q4 · Crisp (Requires raw source)">Q4</button>
+              <button class="tier-btn" data-q="5" title="Q5 · Master (Requires raw source)">Q5</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Story Caption & Clean Summary Pills -->
+      <div class="clip-details">
+        <div class="details-top">
+          <div class="title-wrap">
+            <h1 class="clip-title" id="clipTitle">Select a video</h1>
+            <span class="cat-badge hidden" id="clipCategory"></span>
+          </div>
+          <button class="text-link" id="toggleAuditBtn">Hide Wire Container ▴</button>
+        </div>
+
+        <p class="source-note hidden" id="clipSourceNote"></p>
+        <p class="clip-prompt" id="streamPrompt">Choose any clip on the right to stream from compressed neural latents.</p>
+        <div class="steer-callout hidden" id="steerBanner"></div>
+
+        <div class="stat-pills">
+          <div class="stat-pill"><span class="sk">Stream</span><strong id="stWire">--</strong></div>
+          <div class="stat-pill"><span class="sk">vs Raw Video</span><strong id="stRatio">--</strong></div>
+          <div class="stat-pill"><span class="sk">M4 Playback</span><strong id="stSpeed">--</strong></div>
+        </div>
+
+        <div class="audit-drawer" id="auditDrawer">
+          <div class="audit-head">
+            <span>Container Wire Breakdown (100% Accounted)</span>
+            <span id="auditTtff">TTFF --</span>
+          </div>
+          <div class="audit-bar" id="auditBar"></div>
+          <div class="audit-legend" id="auditLegend">--</div>
+          <div class="audit-tech" id="auditTechNote">--</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Mode Drawer -->
+    <aside class="side-panel">
+      <!-- MODE 1: WATCH -->
+      <div class="mode-pane active" id="pane-watch">
+        <div class="pane-top">
+          <div>
+            <h2>Clips</h2>
+            <p class="pane-sub">Decoded live from 16-channel latents</p>
+          </div>
+          <span class="count-chip" id="streamCount">0</span>
+        </div>
+        <div class="clip-gallery" id="streamList"></div>
+      </div>
+
+      <!-- MODE 2: LIVE STUDIO -->
+      <div class="mode-pane" id="pane-create">
+        <div class="pane-top">
+          <div>
+            <h2>Live Studio</h2>
+            <p class="pane-sub">Create video directly in latent space</p>
+          </div>
+        </div>
+
+        <div class="submode-tabs" id="createModeTabs">
+          <button class="sub-tab active" data-sub="live">Live Steerable</button>
+          <button class="sub-tab" data-sub="batch">Fast Single Clip</button>
+        </div>
+
+        <div class="field-block">
+          <label class="field-label" for="studioPrompt">Prompt</label>
+          <textarea id="studioPrompt" rows="3" placeholder="Describe the video you want to create...">cinematic aerial shot gliding over a tranquil turquoise alpine glacial lake surrounded by snow-capped mountains at sunrise</textarea>
+          <div class="chip-row" id="starterChips">
+            <button class="chip-btn" data-p="cinematic aerial shot gliding over a tranquil turquoise alpine glacial lake surrounded by snow-capped mountains at sunrise">Alpine Lake</button>
+            <button class="chip-btn" data-p="cinematic drone shot gliding over a misty neon Tokyo street in rain at night">Neon Tokyo</button>
+            <button class="chip-btn" data-p="aerial shot flying over bioluminescent glowing blue ocean waves crashing at night">Bioluminescent Sea</button>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="field-block">
+            <label class="field-label" for="studioQuality">Stream Quality</label>
+            <select id="studioQuality" class="studio-select">
+              <option value="1">Q1 · Draft (Smallest)</option>
+              <option value="2">Q2 · Light</option>
+              <option value="3" selected>Q3 · Balanced</option>
+              <option value="4">Q4 · Crisp</option>
+              <option value="5">Q5 · Master</option>
+            </select>
+          </div>
+
+          <div class="field-block" id="liveSizeBlock">
+            <label class="field-label" for="liveResSelect">Resolution</label>
+            <select id="liveResSelect" class="studio-select">
+              <option value="512x288" selected>512×288 · Fast</option>
+              <option value="832x448">832×448 · HD</option>
+            </select>
+          </div>
+
+          <div class="field-block hidden" id="batchLenBlock">
+            <label class="field-label" for="batchFramesSelect">Clip Length</label>
+            <select id="batchFramesSelect" class="studio-select">
+              <option value="17">~1.1s (17 frames)</option>
+              <option value="33" selected>~2.1s (33 frames)</option>
+              <option value="49">~3.1s (49 frames)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field-block" id="liveSpeedBlock">
+          <label class="field-label" for="liveSpeedSelect">Generation Profile</label>
+          <select id="liveSpeedSelect" class="studio-select">
+            <option value="int8_3" selected>Fast · INT8 3-step (~6s/blk)</option>
+            <option value="int4_3">Low-RAM · INT4 3-step (2.7 GB)</option>
+            <option value="int8_4">Max Quality · INT8 4-step (~10s/blk)</option>
+          </select>
+        </div>
+
+        <div class="action-pair">
+          <button class="btn-primary" id="studioStartBtn">Start Live Stream</button>
+          <button class="btn-secondary danger" id="liveStopBtn" disabled>Stop & Save</button>
+        </div>
+
+        <div class="steer-box" id="steerBox">
+          <div class="steer-box-head">
+            <span>Steer Scene Mid-Stream</span>
+            <span class="mini-badge">~0.9s</span>
+          </div>
+          <p class="pane-sub" style="margin-bottom:8px;">Change where the story goes while it's streaming—keeps camera motion continuous.</p>
+          <input id="steerPromptInput" type="text" aria-label="Steer next scene prompt" placeholder="Type new direction for the next scene..." value="dramatic glowing emerald and purple aurora borealis dancing across a starry midnight sky over the alpine lake" />
+          <div class="chip-row" id="steerChips">
+            <button class="chip-btn" data-p="dramatic glowing emerald and purple aurora borealis dancing across a starry midnight sky over the alpine lake">Midnight Aurora</button>
+            <button class="chip-btn" data-p="golden floating lanterns rising over a calm mirror lake at twilight">Lanterns</button>
+            <button class="chip-btn" data-p="sudden gentle snowfall drifting across pine trees and dark mountain water">Snowfall</button>
+          </div>
+          <div class="field-block" style="margin-top:8px;">
+            <label class="field-label">Transition Style</label>
+            <div class="blend-pills" id="steerBlendPills">
+              <button class="blend-btn" data-tb="1" title="Immediate 1-block scene cut">Snap (1 blk)</button>
+              <button class="blend-btn active" data-tb="2" title="Smooth 2-block progressive cross-attention blend">Smooth (2 blk)</button>
+              <button class="blend-btn" data-tb="3" title="Gradual 3-block cinematic dissolve">Cinematic (3 blk)</button>
+            </div>
+          </div>
+          <button class="btn-steer" id="liveSteerBtn" disabled>Apply Steer to Next Block</button>
+        </div>
+
+        <div class="status-banner" id="studioStatus">Ready to generate on Apple Silicon.</div>
+        <div class="live-feed" id="liveLog"></div>
+      </div>
+
+      <!-- MODE 3: SCENE MORPH -->
+      <div class="mode-pane" id="pane-morph">
+        <div class="pane-top">
+          <div>
+            <h2>Scene Morph</h2>
+            <p class="pane-sub">Blend Scene A into Scene B directly in neural latent space—instant, no AI re-generation.</p>
+          </div>
+        </div>
+
+        <div class="morph-slot">
+          <div class="slot-thumb-wrap">
+            <img id="morphThumbA" alt="Scene A preview" loading="lazy" />
+          </div>
+          <div class="slot-info">
+            <label class="field-label" for="morphA">Start Scene (A)</label>
+            <select id="morphA" class="studio-select"></select>
+          </div>
+        </div>
+
+        <div class="swap-divider">
+          <button class="btn-secondary small" id="morphSwapBtn">⇅ Swap Scenes</button>
+          <span class="compat-tag" id="morphCompat">--</span>
+        </div>
+
+        <div class="morph-slot">
+          <div class="slot-thumb-wrap">
+            <img id="morphThumbB" alt="Scene B preview" loading="lazy" />
+          </div>
+          <div class="slot-info">
+            <label class="field-label" for="morphB">End Scene (B)</label>
+            <select id="morphB" class="studio-select"></select>
+          </div>
+        </div>
+
+        <div class="two-col" style="margin-top:6px;">
+          <div class="field-block">
+            <label class="field-label">Blend Style</label>
+            <div class="blend-pills" id="blendPills">
+              <button class="blend-btn" data-c="1">Quick</button>
+              <button class="blend-btn active" data-c="3">Smooth</button>
+              <button class="blend-btn" data-c="5">Dreamy</button>
+            </div>
+          </div>
+          <div class="field-block">
+            <label class="field-label" for="morphQuality">Output Quality</label>
+            <select id="morphQuality" class="studio-select">
+              <option value="1">Q1 · Draft</option>
+              <option value="2">Q2 · Light</option>
+              <option value="3" selected>Q3 · Balanced</option>
+              <option value="4">Q4 · Crisp</option>
+              <option value="5">Q5 · Master</option>
+            </select>
+          </div>
+        </div>
+
+        <button class="btn-primary full" id="morphBtn" style="margin-top:6px;">Blend Scenes</button>
+        <div class="status-banner" id="morphStatus">Pick any two clips with matching dimensions.</div>
+      </div>
+
+      <!-- MODE 4: BENCHMARKS -->
+      <div class="mode-pane" id="pane-bench">
+        <div class="pane-top">
+          <div>
+            <h2>Benchmarks</h2>
+            <p class="pane-sub">Measured NMR2 latent wire vs. standard pixel codecs (H.264 / HEVC / AV1)</p>
+          </div>
+          <button class="btn-secondary small" id="benchRefreshBtn" title="Re-measure all clips live on Apple Silicon">Re-run</button>
+        </div>
+
+        <div class="bench-tier-row">
+          <span class="field-label">Compare NMR2 Tier</span>
+          <div class="blend-pills" id="benchTierPills">
+            <button class="blend-btn" data-tier="Q1" aria-pressed="false">Q1 Draft</button>
+            <button class="blend-btn active" data-tier="Q3" aria-pressed="true">Q3 Balanced</button>
+            <button class="blend-btn" data-tier="Q5" aria-pressed="false">Q5 Master</button>
+          </div>
+        </div>
+
+        <div class="bench-card" id="benchActiveCard">
+          <div class="bench-empty">Loading real measurements...</div>
+        </div>
+
+        <div class="bench-section">
+          <div class="bench-sec-head">
+            <span>All Clips Leaderboard</span>
+            <div class="bench-export-group">
+              <button type="button" class="bench-export-btn" id="benchExportAllCsvBtn" disabled title="Export all benchmark clips as CSV">Export All CSV</button>
+              <button type="button" class="bench-export-btn" id="benchExportAllJsonBtn" disabled title="Export all benchmark clips as JSON">Export All JSON</button>
+            </div>
+          </div>
+          <div class="bench-table" id="benchClipList"></div>
+        </div>
+
+        <div class="bench-section">
+          <div class="bench-sec-head">
+            <span>Pipeline &amp; Capabilities</span>
+            <span class="bench-hint">NMR2 vs. Pixel Codecs</span>
+          </div>
+          <div class="cap-grid">
+            <div class="cap-row cap-head"><span>Capability</span><span>NMR2</span><span>Pixels</span></div>
+            <div class="cap-row"><span>Skip server 3D VAE pixel decode</span><span class="cap-yes">Yes</span><span class="cap-no">No</span></div>
+            <div class="cap-row"><span>Hot-swap client neural decoder</span><span class="cap-yes">Yes</span><span class="cap-no">No</span></div>
+            <div class="cap-row"><span>0 B SLERP morph &amp; 2× slow-mo</span><span class="cap-yes">Yes</span><span class="cap-no">No</span></div>
+            <div class="cap-row"><span>0 B latent color grading</span><span class="cap-yes">Yes</span><span class="cap-no">No</span></div>
+            <div class="cap-row"><span>Client HD 2× display (1664×960)</span><span class="cap-yes">Yes</span><span class="cap-no">No</span></div>
+          </div>
+        </div>
+
+        <div class="status-banner" id="benchStatus">Measured directly on Apple Silicon M4 with ffmpeg (libx264, libx265, libsvtav1).</div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- On-Demand Architecture & Demo Guide Modal -->
+  <div class="guide-modal hidden" id="guideModal" role="dialog" aria-modal="true" aria-labelledby="guideTitle">
+    <div class="guide-card">
+      <div class="guide-head">
+        <div>
+          <h2 id="guideTitle">How NMR Live Works</h2>
+          <p class="guide-sub">Zero-pixel-intermediate video transport: streams ship neural latents, not RGB frames.</p>
+        </div>
+        <button class="icon-btn" id="guideCloseBtn" aria-label="Close guide">✕</button>
+      </div>
+
+      <div class="guide-steps">
+        <div class="guide-step">
+          <span class="step-num">1</span>
+          <div>
+            <strong>Latent Wire (`.nmrl`)</strong>
+            <p>Ships 16-channel spatio-temporal latents quantized into selectable tiers (<code>Q1–Q5</code>) using adaptive motion compensation, KLT, DCT8, and C99 rANS — no H.264/HEVC pixels over the wire.</p>
+          </div>
+        </div>
+        <div class="guide-step">
+          <span class="step-num">2</span>
+          <div>
+            <strong>Client Neural Decode (MLX)</strong>
+            <p>Your Apple Silicon GPU synthesizes RGB frames once on-device. Hot-swap <code>Decoder · LightTAE v2</code> (real-time) vs. <code>LightVAE 3D</code> (3D VAE) on the exact same stream with zero re-download.</p>
+          </div>
+        </div>
+        <div class="guide-step">
+          <span class="step-num">3</span>
+          <div>
+            <strong>Zero-Wire Latent & Client Ops</strong>
+            <p>Run <code>HD 2×</code> upscaling (<code>Fast CAS</code> or <code>Neural SR</code>), <code>2× Slow-Mo</code>, live <code>Look</code> grading, instant <code>Scene Morph</code> blends, and on-device progressive steering directly in latent/client space.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="guide-try">
+        <div class="pop-title" style="padding: 0 0 4px;">Try Right Now</div>
+        <ul>
+          <li>Click <strong>Q5 → Q1</strong> on the control bar to watch wire bitrate drop live on the same clip.</li>
+          <li>Click <strong>Split Compare</strong> → <code>vs Native 1×</code> and drag the wipe across <strong>HD 2× · CAS</strong> or switch decoders top-right.</li>
+          <li>Open <strong>Scene Morph</strong> on the right to blend any two <code>832×480</code> cinema clips in ~1 second without diffusion.</li>
+          <li>Open <strong>Benchmarks</strong> to compare each clip's real <code>NMR2</code> wire size, latency, and M4 FPS against <code>H.264</code>, <code>HEVC</code>, and <code>SVT-AV1</code>.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/benchmarks_core.js"></script>
+  <script src="/static/benchmarks.js"></script>
+  <script src="/static/webgpu_renderer.js"></script>
+  <script src="/static/stream_framing.js"></script>
+  <script src="/static/frame_pool.js"></script>
+  <script src="/static/stream_transport.js"></script>
+  <script src="/static/live_studio.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

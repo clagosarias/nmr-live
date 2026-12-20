@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "lucide-static": "1.94.0",
+    "onnxruntime-web": "1.31.1"
+  },
+  "devDependencies": {
+    "webgpu": "0.6.2"
+  }
+}

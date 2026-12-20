@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nmr-live"
+version = "0.1.0"
+description = "Zero-pixel-intermediate causal neural media runtime for Apple Silicon (Self-Forcing INT8 + 4-bit UMT5 + NMR2 + LightTAE v2)"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Cristian Lagos" }]
+requires-python = ">=3.11"
+dependencies = [
+    "huggingface-hub>=0.25.0",
+    "mlx>=0.22.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "numpy>=1.26.0",
+    "opencv-python>=4.9.0",
+    "safetensors>=0.4.3",
+    "torch>=2.3.0",
+    "transformers>=4.45.0",
+    "zstandard>=0.22.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0.0"]
+
+[project.urls]
+Homepage = "https://clagosarias.github.io/nmr-live/"
+Repository = "https://github.com/clagosarias/nmr-live"
+Issues = "https://github.com/clagosarias/nmr-live/issues"
+
+[project.scripts]
+nmr-live = "nmr_live.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["nmr_live*"]
+
+[tool.setuptools.package-data]
+nmr_live = ["csrc/*.c", "csrc/*.h", "static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

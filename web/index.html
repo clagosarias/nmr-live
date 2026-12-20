@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NMR Live · Neural Video Studio</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='none' stroke='%2338bdf8' stroke-width='4' d='M4 26V6l12 12L28 6v20'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./src/benchmarks_core.js"></script>
+  <script type="module" src="./src/studio.js"></script>
+</head>
+<body>
+<header><div class="top">
+  <div class="brand"><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true">
+    <defs><linearGradient id="mark" x2="1" y2="1"><stop stop-color="#57d5ff"/><stop offset="1" stop-color="#9985ff"/></linearGradient></defs>
+    <rect x="1" y="1" width="30" height="30" rx="9" stroke="url(#mark)" fill="#112638" stroke-width="1.6"/>
+    <path d="M8.5 22V10l7.5 7.5 7.5-7.5v12" fill="none" stroke="#62d5ff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="16" cy="17.5" r="2" fill="#b09bff"/></svg>NMR Live</div>
+  <nav aria-label="Workspace">
+    <button data-tab="watch" aria-pressed="true"><i data-icon="monitor"></i>Player</button>
+    <button data-tab="morph"><i data-icon="blend"></i>Scene Morph</button>
+    <button data-tab="bench"><i data-icon="chart-no-axes-combined"></i>Benchmarks</button>
+  </nav>
+  <div class="right">
+    <span id="engine">WASM · Connecting</span>
+    <button id="help" aria-label="How it works" title="How it works"><i data-icon="circle-help"></i></button>
+    <a href="https://github.com/clagosarias/nmr-live" target="_blank" rel="noopener">GitHub<i data-icon="arrow-up-right"></i></a>
+  </div>
+</div></header>
+<main>
+  <p id="error" role="alert" hidden></p>
+  <div id="workspace">
+    <section class="cinema">
+      <div class="heading"><h1 id="title">Alpine Lake</h1><span id="tier"></span></div>
+      <div class="player">
+        <div id="stage">
+          <img id="poster" alt="" src="./demos/alpine_lake.jpg">
+          <canvas hidden aria-label="LightTAE video"></canvas>
+          <div id="status" role="status">Loading decoder</div>
+          <div class="transport">
+            <input id="seek" aria-label="Timeline" type="range" min="0" max="1" value="0">
+            <div class="controls">
+              <button id="play" aria-label="Pause"><i data-icon="pause"></i></button>
+              <button id="restart" aria-label="Restart" title="Restart"><i data-icon="rotate-ccw"></i></button>
+              <span id="clock"></span><span id="counter"></span>
+              <button id="full" aria-label="Fullscreen" title="Fullscreen"><i data-icon="expand"></i></button>
+            </div>
+          </div>
+        </div>
+        <div class="tools">
+          <button id="slow" aria-pressed="false"><i data-icon="gauge"></i>2× Slow-Mo</button>
+          <button id="look" aria-expanded="false"><i data-icon="sliders-horizontal"></i>Look<i data-icon="chevron-down"></i></button>
+          <button id="hd" aria-pressed="false"><i data-icon="scan"></i>HD 2×<span> · Fast CAS</span></button>
+          <span class="zero">+0 B</span>
+          <div id="grade" class="panel" hidden>
+            <label for="contrast">Contrast <output id="cv"></output></label>
+            <input id="contrast" type="range" min=".65" max="1.35" value="1" step=".01">
+            <label for="warmth">Warmth <output id="wv"></output></label>
+            <input id="warmth" type="range" min="-1" max="1" value="0" step=".01">
+            <div class="row"><small>Latent grade · 0 B</small><button id="reset">Reset</button></div>
+          </div>
+        </div>
+      </div>
+      <div class="hud">
+        <div>Resolution<strong id="resolution">—</strong></div>
+        <div>Playback<strong id="fps">—</strong></div>
+        <div title="Time until the first synthesized frame">TTFF<strong id="ttff">—</strong></div>
+        <div>Wire rate<strong id="rate">—</strong></div>
+      </div>
+    </section>
+    <aside id="library">
+      <div class="heading"><h2>Clip library</h2><button id="open"><i data-icon="folder-open"></i>Open .nmrl</button></div>
+      <input id="file" type="file" accept=".nmrl" hidden>
+      <div id="clips"></div>
+      <p class="hint">Drop a .nmrl file anywhere to play locally</p>
+    </aside>
+    <aside id="morph" hidden>
+      <div class="heading"><h2>Scene Morph</h2><span class="zero">+0 B</span></div>
+      <div class="panel">
+        <label for="from">From</label><img id="first" alt=""><select id="from"></select>
+        <label for="to">To · matching resolution</label><img id="second" alt=""><select id="to"></select>
+        <label for="length">Transition</label>
+        <select id="length"><option value="1">Quick · 1 chunk</option><option value="3" selected>Smooth · 3 chunks</option><option value="5">Dreamy · 5 chunks</option></select>
+        <button id="blend"><i data-icon="blend"></i>Morph &amp; play</button>
+        <p id="blendTime" role="status"></p>
+      </div>
+    </aside>
+    <details class="panel" open>
+      <summary><i data-icon="layers"></i>Wire container breakdown<span id="accounted"></span><i data-icon="chevron-down"></i></summary>
+      <div id="segments"></div><div id="audit"></div>
+      <div class="row"><span id="wire"></span><span id="timing"></span></div>
+    </details>
+  </div>
+  <section id="bench" hidden>
+    <div class="heading"><h1>Benchmarks</h1><span id="hardware"></span></div>
+    <div class="columns">
+      <section class="panel">
+        <div class="row"><h2 id="benchName"></h2><div id="benchTierPills">
+          <button class="blend-btn" data-tier="Q1">Q1</button><button class="blend-btn" data-tier="Q3">Q3</button><button class="blend-btn" data-tier="Q5">Q5</button>
+        </div></div>
+        <div id="benchActiveCard"></div>
+        <div class="row">Export clip <div><button id="benchExportClipCsvBtn">CSV</button> <button id="benchExportClipJsonBtn">JSON</button></div></div>
+      </section>
+      <div>
+        <section class="panel">
+          <div class="row"><h2>Clip leaderboard</h2><div><button id="csv">All CSV</button> <button id="json">All JSON</button></div></div>
+          <div class="rank"><span>Clip · MLX fps</span><span>NMR2</span><span>AV1</span></div>
+          <div id="ranking"></div>
+          <small>Wire rates in kbps · Lowest NMR2 rate first</small>
+        </section>
+        <section class="panel">
+          <h2>Pipeline capabilities</h2>
+          <table><thead><tr><th>Native operation</th><th>NMR2</th><th>Pixel codecs</th></tr></thead>
+          <tbody>
+            <tr><td>Skip server VAE decode</td><td>Yes</td><td>No</td></tr>
+            <tr><td>Swap neural decoders</td><td>Yes</td><td>No</td></tr>
+            <tr><td>SLERP slow-mo &amp; morph</td><td>Yes</td><td>No</td></tr>
+            <tr><td>Latent grading</td><td>Yes</td><td>No</td></tr>
+            <tr><td>Client display upscaling</td><td>Yes</td><td>Yes</td></tr>
+          </tbody></table>
+        </section>
+      </div>
+    </div>
+  </section>
+</main>
+<dialog>
+  <div class="row"><h2>How NMR Live works</h2><button id="close" aria-label="Close"><i data-icon="x"></i></button></div>
+  <p>Alpine Lake travels as roughly 450 KB of compressed neural features. The .nmrl file contains no finished video frames.</p>
+  <p><b>1 · Unpack</b> WebAssembly runs the C99 NMR2 codec and accounts for every byte in the file.</p>
+  <p><b>2 · Edit</b> Slow-mo and Scene Morph interpolate the features. Look adjusts their contrast and warmth. These edits add zero bytes to the stream.</p>
+  <p><b>3 · Synthesize</b> LightTAE v2 turns those features into pixels on your GPU with WebGPU. Without compatible hardware, single-threaded WebAssembly runs the decoder on your CPU and may take seconds per chunk.</p>
+  <p>The 19.7 MB model and runtime download separately. Local clips stay in your browser.</p>
+  <a href="./NOTICE.txt" target="_blank">Licenses and attribution <i data-icon="arrow-up-right"></i></a>
+</dialog>
+<div id="drop" hidden>Drop .nmrl to play</div>
+</body></html>

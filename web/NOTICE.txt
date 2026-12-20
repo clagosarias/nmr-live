@@ -1,0 +1,12 @@
+LightTAE v2 by LightX2V
+https://huggingface.co/lightx2v/Autoencoders
+Apache License 2.0 (LICENSE.txt)
+
+lighttae_v2_fp16.onnx is a modified version of lighttaew2_1_v2.safetensors.
+NMR Live extracted the decoder, converted its weights to FP16, exposed the
+nine causal states, added Wan normalization, and exported a dynamic ONNX graph.
+
+ONNX Runtime Web 1.31.1 by Microsoft Corporation
+See ort/LICENSE and ort/ThirdPartyNotices.txt.
+
+Icons by Lucide Contributors. See icons/LICENSE.txt.
