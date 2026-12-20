@@ -3,8 +3,8 @@
 A completely static, zero-backend browser player for `.nmrl` generative latent streams. Visitors need **no installation, no Python runtime, no API key, and no COOP/COEP headers** — everything runs locally in the browser tab:
 
 - **`61.9 KB` WASM SIMD128 codec:** The native C99 `NMR2` decoder compiles eight C translation units directly to WebAssembly (`~0.79 ms/chunk` warmed, bit-exact wire audit).
-- **`19.7 MB` FP16 neural decoder:** `LightTAE v2` exported to a single self-contained ONNX graph, running in a dedicated module worker on **WebGPU** (with automatic WASM CPU fallback).
-- **Zero-copy `HD 2×` upscaling:** Two-pass WebGPU `OffscreenCanvas` pipeline (16-tap Keys bicubic `2×` + 9-tap FidelityFX CAS), falling back to WebGL2 and Canvas 2D automatically.
+- **`20.6 MB` FP16 neural decoder:** `LightTAE v2` exported to a single self-contained ONNX graph with NHWC causal states, polyphase `2×2` folded upsample+conv layers, and `RGBA` output padding, running in a dedicated module worker on **WebGPU** (with automatic WASM CPU fallback).
+- **Decoupled `HD 2×` upscaling:** Main-thread WebGL2 Catmull-Rom `2×` + FidelityFX CAS renderer (with Canvas 2D fallback) decoupled from the worker's WebGPU compute queue so neural inference never stalls display compositing.
 - **Relative-URL ready:** Works seamlessly on any static host or subpath (including GitHub Pages at `/nmr-live/`).
 
 ---
@@ -43,7 +43,7 @@ Open **http://127.0.0.1:8790/** in Chrome, Edge, or another WebGPU-capable brows
   - **2× Slow-Mo:** Per-pixel 16-channel `SLERP` midpoint interpolation before neural decoding.
   - **Look:** Whole-clip per-channel contrast and warmth grading in latent space.
   - **Scene Morph:** Blends 1, 3, or 5 overlapping chunks on the latent sphere across any two resolution-matched streams (`0` diffusion steps, `0` extra wire bytes beyond the loaded clips).
-  - **HD 2×:** Zero-copy WebGPU `OffscreenCanvas` 16-tap Keys bicubic + 9-tap FidelityFX CAS (with WebGL2 Catmull-Rom + CAS and native Canvas 2D fallbacks).
+  - **HD 2×:** Decoupled WebGL2 Catmull-Rom `2×` + FidelityFX CAS upscaling (with Canvas 2D fallback).
 - **Bring Your Own `.nmrl` File:** Click **Open .nmrl** or drag-and-drop any local `NMR2` file directly into the page. Local clips stay in memory in the tab and automatically appear as inputs in **Scene Morph** (supports 16-channel Wan clips up to 128 MiB input, 16,384 latent sites/chunk, and 192 MiB unpacked latents).
 - **Interactive Benchmarks Tab:** Visualizes the shipped M4 Apple Silicon measurements in `demos/benchmarks.json` (`Q1–Q5` vs. `H.264`/`HEVC`/`SVT-AV1`) with linear/log axes, clickable leaderboard rows, and CSV/JSON export.
 

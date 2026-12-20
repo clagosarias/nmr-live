@@ -1,6 +1,7 @@
 // One dedicated worker, one in-flight step, no WASM pool or shared buffers.
-// On WebGPU, rgb and mem_0..8 stay resident on ort.env.webgpu.device and
-// frames present directly to an OffscreenCanvas via two-pass bicubic + CAS.
+// On WebGPU, rgb and mem_0..8 stay resident on ort.env.webgpu.device; a single
+// compute pass packs NHWC FP16 RGBA output into contiguous RGBA8 bytes for
+// decoupled main-thread presentation so compute never stalls rAF compositing.
 import * as ort from '../ort/ort.webgpu.min.mjs';
 import initWasm from '../nmr_wasm.js';
 import {readStream, slerpInterpolate2x, applyLatentGrade, morphLatentStreams} from './nmr2_unpacker.js';
@@ -11,187 +12,49 @@ ort.env.wasm.wasmPaths = new URL('../ort/', import.meta.url).href;
 
 const MAX_LATENT_BYTES = 192 * 1024 * 1024;
 const names = Array.from({length: 9}, (_, i) => 'mem_' + i);
-const GPU_RING_BYTES = 36 * 1024 * 1024;
-const CAS_SHARPNESS = 0.65;
 
 const BUF_USAGE = typeof GPUBufferUsage !== 'undefined'
   ? GPUBufferUsage
   : {MAP_READ: 0x0001, COPY_SRC: 0x0004, COPY_DST: 0x0008, UNIFORM: 0x0040, STORAGE: 0x0080};
-const TEX_USAGE = typeof GPUTextureUsage !== 'undefined'
-  ? GPUTextureUsage
-  : {COPY_SRC: 0x01, COPY_DST: 0x02, TEXTURE_BINDING: 0x04, STORAGE_BINDING: 0x08, RENDER_ATTACHMENT: 0x10};
 const MAP_READ = typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 0x0001;
 
-const UNPACK_FP16_WGSL = /* wgsl */ `
-struct UnpackParams {
-  frameIndex: u32,
+// Packs NHWC FP16 RGBA [4, H, W, 4] (2 u32 per pixel) into contiguous RGBA8 u32s
+// across all emitted frames in one compute dispatch.
+const PACK_RGBA8_WGSL = /* wgsl */ `
+struct PackParams {
+  startPixel: u32,
+  totalPixels: u32,
   _pad0: u32,
   _pad1: u32,
-  _pad2: u32,
 };
-@group(0) @binding(0) var<uniform> params: UnpackParams;
+@group(0) @binding(0) var<uniform> params: PackParams;
 @group(0) @binding(1) var<storage, read> rgbBuf: array<u32>;
-@group(0) @binding(2) var dstTex: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(2) var<storage, read_write> outBuf: array<u32>;
 
-fn loadF16(idx: u32) -> f32 {
-  let pair = unpack2x16float(rgbBuf[idx >> 1u]);
-  return select(pair.x, pair.y, (idx & 1u) != 0u);
-}
-
-@compute @workgroup_size(8, 8, 1)
-fn csUnpack(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let dims = textureDimensions(dstTex);
-  if (gid.x >= dims.x || gid.y >= dims.y) { return; }
-  let pixels = dims.x * dims.y;
-  let base = params.frameIndex * pixels * 3u + gid.y * dims.x + gid.x;
-  let r = clamp(loadF16(base), 0.0, 1.0);
-  let g = clamp(loadF16(base + pixels), 0.0, 1.0);
-  let b = clamp(loadF16(base + pixels * 2u), 0.0, 1.0);
-  textureStore(dstTex, vec2<i32>(gid.xy), vec4<f32>(r, g, b, 1.0));
-}
-`;
-
-const FULLSCREEN_VS_WGSL = /* wgsl */ `
-struct VsOut {
-  @builtin(position) pos: vec4<f32>,
-  @location(0) uv: vec2<f32>,
-};
-
-@vertex
-fn vsMain(@builtin(vertex_index) vid: u32) -> VsOut {
-  var positions = array<vec2<f32>, 3>(
-    vec2<f32>(-1.0, -1.0),
-    vec2<f32>( 3.0, -1.0),
-    vec2<f32>(-1.0,  3.0)
-  );
-  let p = positions[vid];
-  var out: VsOut;
-  out.pos = vec4<f32>(p, 0.0, 1.0);
-  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-  return out;
-}
-`;
-
-// Pass 1: 16-tap Keys bicubic 2x upscaling (a = -0.75, matching cv2.INTER_CUBIC).
-const BICUBIC_PASS1_WGSL = FULLSCREEN_VS_WGSL + /* wgsl */ `
-@group(0) @binding(0) var srcTex: texture_2d<f32>;
-
-fn cubicWeight(x: f32) -> f32 {
-  let a = -0.75;
-  let d = abs(x);
-  if (d < 1.0) {
-    return ((a + 2.0) * d - (a + 3.0)) * d * d + 1.0;
-  } else if (d < 2.0) {
-    return ((a * d - 5.0 * a) * d + 8.0 * a) * d - 4.0 * a;
-  }
-  return 0.0;
-}
-
-@fragment
-fn fsBicubic(in: VsOut) -> @location(0) vec4<f32> {
-  let srcSize = vec2<i32>(textureDimensions(srcTex, 0));
-  let maxCoord = srcSize - vec2<i32>(1, 1);
-  let s = in.pos.xy * 0.5 - vec2<f32>(0.5, 0.5);
-  let baseF = floor(s);
-  let base = vec2<i32>(baseF);
-  let f = s - baseF;
-
-  let wx = array<f32, 4>(
-    cubicWeight(1.0 + f.x),
-    cubicWeight(f.x),
-    cubicWeight(1.0 - f.x),
-    cubicWeight(2.0 - f.x)
-  );
-  let wy = array<f32, 4>(
-    cubicWeight(1.0 + f.y),
-    cubicWeight(f.y),
-    cubicWeight(1.0 - f.y),
-    cubicWeight(2.0 - f.y)
-  );
-
-  var acc = vec3<f32>(0.0, 0.0, 0.0);
-  for (var ty: i32 = 0; ty < 4; ty = ty + 1) {
-    let sy = clamp(base.y + ty - 1, 0, maxCoord.y);
-    var row = vec3<f32>(0.0, 0.0, 0.0);
-    for (var tx: i32 = 0; tx < 4; tx = tx + 1) {
-      let sx = clamp(base.x + tx - 1, 0, maxCoord.x);
-      let c = textureLoad(srcTex, vec2<i32>(sx, sy), 0).rgb;
-      row = row + c * wx[tx];
-    }
-    acc = acc + row * wy[ty];
-  }
-  return vec4<f32>(clamp(acc, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
-}
-`;
-
-// Pass 2: 1x direct sample or 9-tap FidelityFX CAS in true 2x space.
-const CAS_PASS2_WGSL = FULLSCREEN_VS_WGSL + /* wgsl */ `
-struct PresentParams {
-  enhanceMode: u32,
-  _pad0: u32,
-  sharpness: f32,
-  _pad1: f32,
-};
-
-@group(0) @binding(0) var<uniform> u: PresentParams;
-@group(0) @binding(1) var linearSampler: sampler;
-@group(0) @binding(2) var srcTex: texture_2d<f32>;
-@group(0) @binding(3) var upTex: texture_2d<f32>;
-
-@fragment
-fn fsCas(in: VsOut) -> @location(0) vec4<f32> {
-  if (u.enhanceMode == 0u) {
-    let directCol = textureSampleLevel(srcTex, linearSampler, in.uv, 0.0).rgb;
-    return vec4<f32>(directCol, 1.0);
-  }
-
-  let upSize = vec2<i32>(textureDimensions(upTex, 0));
-  let maxCoord = upSize - vec2<i32>(1, 1);
-  let p = clamp(vec2<i32>(floor(in.pos.xy)), vec2<i32>(0, 0), maxCoord);
-
-  let a = textureLoad(upTex, clamp(p + vec2<i32>(-1, -1), vec2<i32>(0), maxCoord), 0).rgb;
-  let b = textureLoad(upTex, clamp(p + vec2<i32>( 0, -1), vec2<i32>(0), maxCoord), 0).rgb;
-  let c = textureLoad(upTex, clamp(p + vec2<i32>( 1, -1), vec2<i32>(0), maxCoord), 0).rgb;
-  let d = textureLoad(upTex, clamp(p + vec2<i32>(-1,  0), vec2<i32>(0), maxCoord), 0).rgb;
-  let e = textureLoad(upTex, p, 0).rgb;
-  let f = textureLoad(upTex, clamp(p + vec2<i32>( 1,  0), vec2<i32>(0), maxCoord), 0).rgb;
-  let g = textureLoad(upTex, clamp(p + vec2<i32>(-1,  1), vec2<i32>(0), maxCoord), 0).rgb;
-  let h = textureLoad(upTex, clamp(p + vec2<i32>( 0,  1), vec2<i32>(0), maxCoord), 0).rgb;
-  let i = textureLoad(upTex, clamp(p + vec2<i32>( 1,  1), vec2<i32>(0), maxCoord), 0).rgb;
-
-  let mn1 = min(min(min(d, e), min(f, b)), h);
-  let mx1 = max(max(max(d, e), max(f, b)), h);
-  let mn2 = min(mn1, min(min(a, c), min(g, i)));
-  let mx2 = max(mx1, max(max(a, c), max(g, i)));
-  let mn = 0.5 * (mn1 + mn2);
-  let mx = 0.5 * (mx1 + mx2);
-
-  let amp = sqrt(clamp(min(mn, vec3<f32>(1.0) - mx) / max(mx, vec3<f32>(1e-4)), vec3<f32>(0.0), vec3<f32>(1.0)));
-  let peak = -(1.0 / (8.0 - 3.0 * u.sharpness));
-  let wCas = amp * peak;
-  let outCol = (e + wCas * (b + d + f + h)) / (vec3<f32>(1.0) + 4.0 * wCas);
-  return vec4<f32>(clamp(outCol, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+@compute @workgroup_size(256, 1, 1)
+fn csPack(@builtin(global_invocation_id) gid: vec3<u32>,
+          @builtin(num_workgroups) numWg: vec3<u32>) {
+  let idx = gid.y * numWg.x * 256u + gid.x;
+  if (idx >= params.totalPixels) { return; }
+  let srcPix = params.startPixel + idx;
+  let rg = unpack2x16float(rgbBuf[srcPix * 2u]);
+  let ba = unpack2x16float(rgbBuf[srcPix * 2u + 1u]);
+  outBuf[idx] = pack4x8unorm(vec4<f32>(
+    clamp(rg.x, 0.0, 1.0),
+    clamp(rg.y, 0.0, 1.0),
+    clamp(ba.x, 0.0, 1.0),
+    1.0
+  ));
 }
 `;
 
 let session, model, gpu = false, memory = {}, recovering = false;
 let gpuDevice = null;
-let offscreen = null, gpuCtx = null, swapFormat = 'bgra8unorm';
-let unpackPipeline = null, unpackUniformBufs = [];
-let pass1Pipeline = null, pass2Pipeline = null, linearSampler = null, presentUniformBuf = null;
-const presentUniformArray = new ArrayBuffer(16);
-const presentUniformU32 = new Uint32Array(presentUniformArray);
-const presentUniformF32 = new Float32Array(presentUniformArray);
-
+let packPipeline = null, packUniformBuf = null;
+let packOutBuf = null, packOutSize = 0;
+let stagingBuf = null, stagingSize = 0;
 let zeroStatePool = {h: 0, w: 0, buffers: []};
-let ring = {w: 0, h: 0, slots: []};
-let upTex = null, upTexView = null, upW = 0, upH = 0;
-let readbackBuf = null, readbackSize = 0;
 let f16ToU8 = null;
-
-function gpuRingCapacity(w, h) {
-  return Math.max(16, Math.min(32, Math.floor(GPU_RING_BYTES / (w * h * 4))));
-}
 
 function destroySafe(res) {
   if (res && typeof res.destroy === 'function') {
@@ -582,16 +445,6 @@ function clearState() {
   memory = {};
 }
 
-function clearRingResources() {
-  for (const slot of ring.slots) destroySafe(slot.texture);
-  ring = {w: 0, h: 0, slots: []};
-  destroySafe(upTex);
-  upTex = null;
-  upTexView = null;
-  upW = 0;
-  upH = 0;
-}
-
 function clearZeroStatePool() {
   for (const buf of zeroStatePool.buffers) destroySafe(buf);
   zeroStatePool = {h: 0, w: 0, buffers: []};
@@ -599,124 +452,49 @@ function clearZeroStatePool() {
 
 function clearGpuResources() {
   clearState();
-  clearRingResources();
   clearZeroStatePool();
-  for (const buf of unpackUniformBufs) destroySafe(buf);
-  unpackUniformBufs = [];
-  destroySafe(presentUniformBuf);
-  presentUniformBuf = null;
-  destroySafe(readbackBuf);
-  readbackBuf = null;
-  readbackSize = 0;
-  unpackPipeline = null;
-  pass1Pipeline = null;
-  pass2Pipeline = null;
-  linearSampler = null;
-  gpuCtx = null;
-  offscreen = null;
+  destroySafe(packUniformBuf);
+  packUniformBuf = null;
+  destroySafe(packOutBuf);
+  packOutBuf = null;
+  packOutSize = 0;
+  destroySafe(stagingBuf);
+  stagingBuf = null;
+  stagingSize = 0;
+  packPipeline = null;
   gpuDevice = null;
 }
 
-function ensureUnpackPipeline() {
-  if (unpackPipeline) return;
-  const mod = gpuDevice.createShaderModule({code: UNPACK_FP16_WGSL});
-  unpackPipeline = gpuDevice.createComputePipeline({
+function ensurePackPipeline() {
+  if (packPipeline) return;
+  const mod = gpuDevice.createShaderModule({code: PACK_RGBA8_WGSL});
+  packPipeline = gpuDevice.createComputePipeline({
     layout: 'auto',
-    compute: {module: mod, entryPoint: 'csUnpack'},
+    compute: {module: mod, entryPoint: 'csPack'},
   });
-  unpackUniformBufs = [0, 1, 2, 3].map(t => {
-    const buf = gpuDevice.createBuffer({
-      size: 16,
-      usage: BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST,
-    });
-    gpuDevice.queue.writeBuffer(buf, 0, new Uint32Array([t, 0, 0, 0]));
-    return buf;
-  });
-}
-
-function ensurePresentPipelines() {
-  if (pass1Pipeline && pass2Pipeline) return;
-  const p1Mod = gpuDevice.createShaderModule({code: BICUBIC_PASS1_WGSL});
-  const p2Mod = gpuDevice.createShaderModule({code: CAS_PASS2_WGSL});
-  pass1Pipeline = gpuDevice.createRenderPipeline({
-    layout: 'auto',
-    vertex: {module: p1Mod, entryPoint: 'vsMain'},
-    fragment: {module: p1Mod, entryPoint: 'fsBicubic', targets: [{format: 'rgba8unorm'}]},
-    primitive: {topology: 'triangle-list'},
-  });
-  pass2Pipeline = gpuDevice.createRenderPipeline({
-    layout: 'auto',
-    vertex: {module: p2Mod, entryPoint: 'vsMain'},
-    fragment: {module: p2Mod, entryPoint: 'fsCas', targets: [{format: swapFormat}]},
-    primitive: {topology: 'triangle-list'},
-  });
-  linearSampler = gpuDevice.createSampler({
-    magFilter: 'linear',
-    minFilter: 'linear',
-    addressModeU: 'clamp-to-edge',
-    addressModeV: 'clamp-to-edge',
-  });
-  presentUniformBuf = gpuDevice.createBuffer({
+  packUniformBuf = gpuDevice.createBuffer({
     size: 16,
     usage: BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST,
   });
 }
 
-function attachCanvas(canvas) {
-  offscreen = canvas;
-  if (!gpu || !gpuDevice || !offscreen) return;
-  const ctx = offscreen.getContext('webgpu');
-  if (!ctx) throw Error('Failed to acquire WebGPU context on OffscreenCanvas');
-  swapFormat = navigator.gpu?.getPreferredCanvasFormat?.() || 'bgra8unorm';
-  ctx.configure({
-    device: gpuDevice,
-    format: swapFormat,
-    alphaMode: 'opaque',
-  });
-  gpuCtx = ctx;
-  ensurePresentPipelines();
-  for (const slot of ring.slots) {
-    slot.pass1BindGroup = null;
-    slot.pass2BindGroup = null;
-  }
-}
-
-function ensureRing(w, h) {
-  if (ring.w === w && ring.h === h && ring.slots.length > 0) return;
-  clearRingResources();
-  const count = gpuRingCapacity(w, h);
-  const slots = [];
-  for (let i = 0; i < count; i++) {
-    const texture = gpuDevice.createTexture({
-      size: [w, h],
-      format: 'rgba8unorm',
-      usage: TEX_USAGE.TEXTURE_BINDING | TEX_USAGE.STORAGE_BINDING | TEX_USAGE.COPY_SRC,
+function ensurePackBuffers(byteLength) {
+  if (!packOutBuf || packOutSize < byteLength) {
+    destroySafe(packOutBuf);
+    packOutBuf = gpuDevice.createBuffer({
+      size: byteLength,
+      usage: BUF_USAGE.STORAGE | BUF_USAGE.COPY_SRC,
     });
-    slots.push({
-      texture,
-      view: texture.createView(),
-      clipId: -1,
-      frameIndex: -1,
-      pass1BindGroup: null,
-      pass2BindGroup: null,
-    });
+    packOutSize = byteLength;
   }
-  ring = {w, h, slots};
-}
-
-function ensureUpTex(w, h) {
-  const targetW = w * 2, targetH = h * 2;
-  if (upTex && upW === targetW && upH === targetH) return;
-  destroySafe(upTex);
-  upTex = gpuDevice.createTexture({
-    size: [targetW, targetH],
-    format: 'rgba8unorm',
-    usage: TEX_USAGE.TEXTURE_BINDING | TEX_USAGE.RENDER_ATTACHMENT,
-  });
-  upTexView = upTex.createView();
-  upW = targetW;
-  upH = targetH;
-  for (const slot of ring.slots) slot.pass2BindGroup = null;
+  if (!stagingBuf || stagingSize < byteLength) {
+    destroySafe(stagingBuf);
+    stagingBuf = gpuDevice.createBuffer({
+      size: byteLength,
+      usage: BUF_USAGE.COPY_DST | BUF_USAGE.MAP_READ,
+    });
+    stagingSize = byteLength;
+  }
 }
 
 function resetGpuZeroState(h, w) {
@@ -737,7 +515,7 @@ function resetGpuZeroState(h, w) {
   gpuDevice.queue.submit([encoder.finish()]);
   names.forEach((name, i) => {
     const s = 1 << Math.floor(i / 3);
-    const dims = [1, 256 / s, h * s, w * s];
+    const dims = [1, h * s, w * s, 256 / s];
     memory[name] = ort.Tensor.fromGpuBuffer(zeroStatePool.buffers[i], {dataType: 'float16', dims});
   });
 }
@@ -745,116 +523,54 @@ function resetGpuZeroState(h, w) {
 function resetCpuZeroState(h, w) {
   names.forEach((name, i) => {
     const s = 1 << Math.floor(i / 3);
-    const dims = [1, 256 / s, h * s, w * s];
+    const dims = [1, h * s, w * s, 256 / s];
     memory[name] = new ort.Tensor('float16', new Uint16Array(256 * h * w * s), dims);
   });
 }
 
-async function readbackSlot(slot, w, h) {
-  const rowBytes = w * 4;
-  const bytesPerRow = Math.ceil(rowBytes / 256) * 256;
-  const byteLength = bytesPerRow * h;
-  if (!readbackBuf || readbackSize !== byteLength) {
-    destroySafe(readbackBuf);
-    readbackBuf = gpuDevice.createBuffer({
-      size: byteLength,
-      usage: BUF_USAGE.COPY_DST | BUF_USAGE.MAP_READ,
-    });
-    readbackSize = byteLength;
-  }
-  const encoder = gpuDevice.createCommandEncoder();
-  encoder.copyTextureToBuffer(
-    {texture: slot.texture},
-    {buffer: readbackBuf, bytesPerRow, rowsPerImage: h},
-    [w, h]
-  );
-  gpuDevice.queue.submit([encoder.finish()]);
-  await readbackBuf.mapAsync(MAP_READ);
-  const mapped = new Uint8Array(readbackBuf.getMappedRange());
-  const out = new Uint8ClampedArray(w * h * 4);
-  if (bytesPerRow === rowBytes) {
-    out.set(mapped.subarray(0, rowBytes * h));
-  } else {
-    for (let y = 0; y < h; y++) {
-      out.set(mapped.subarray(y * bytesPerRow, y * bytesPerRow + rowBytes), y * rowBytes);
-    }
-  }
-  readbackBuf.unmap();
-  return out;
-}
+async function packAndReadbackFrames(rgbGpuBuffer, index, pixels) {
+  const nFrames = index === 0 ? 1 : 4;
+  const startPixel = (index === 0 ? 3 : 0) * pixels;
+  const totalPixels = nFrames * pixels;
+  const frameBytes = pixels * 4;
+  const totalBytes = totalPixels * 4;
 
-function presentFrame({id, frame, hd}) {
-  if (!gpu || !gpuDevice || !gpuCtx || !offscreen || !ring.slots.length) return;
-  const slot = ring.slots[frame % ring.slots.length];
-  if (!slot || slot.clipId !== id || slot.frameIndex !== frame) return;
+  ensurePackPipeline();
+  ensurePackBuffers(totalBytes);
+  gpuDevice.queue.writeBuffer(packUniformBuf, 0, new Uint32Array([startPixel, totalPixels, 0, 0]));
 
-  const enhance = hd ? 1 : 0;
-  const scale = enhance ? 2 : 1;
-  const targetW = ring.w * scale;
-  const targetH = ring.h * scale;
-  if (offscreen.width !== targetW || offscreen.height !== targetH) {
-    offscreen.width = targetW;
-    offscreen.height = targetH;
-  }
-
-  ensurePresentPipelines();
-  if (enhance) ensureUpTex(ring.w, ring.h);
-
-  if (enhance && !slot.pass1BindGroup) {
-    slot.pass1BindGroup = gpuDevice.createBindGroup({
-      layout: pass1Pipeline.getBindGroupLayout(0),
-      entries: [{binding: 0, resource: slot.view}],
-    });
-  }
-  if (!slot.pass2BindGroup) {
-    slot.pass2BindGroup = gpuDevice.createBindGroup({
-      layout: pass2Pipeline.getBindGroupLayout(0),
-      entries: [
-        {binding: 0, resource: {buffer: presentUniformBuf}},
-        {binding: 1, resource: linearSampler},
-        {binding: 2, resource: slot.view},
-        {binding: 3, resource: upTexView || slot.view},
-      ],
-    });
-  }
-
-  presentUniformU32[0] = enhance;
-  presentUniformU32[1] = 0;
-  presentUniformF32[2] = CAS_SHARPNESS;
-  presentUniformF32[3] = 0;
-  gpuDevice.queue.writeBuffer(presentUniformBuf, 0, presentUniformArray);
-
-  const encoder = gpuDevice.createCommandEncoder();
-  if (enhance) {
-    const p1 = encoder.beginRenderPass({
-      colorAttachments: [{
-        view: upTexView,
-        loadOp: 'clear',
-        storeOp: 'store',
-        clearValue: {r: 0, g: 0, b: 0, a: 1},
-      }],
-    });
-    p1.setPipeline(pass1Pipeline);
-    p1.setBindGroup(0, slot.pass1BindGroup);
-    p1.draw(3, 1, 0, 0);
-    p1.end();
-  }
-
-  const swapView = gpuCtx.getCurrentTexture().createView();
-  const p2 = encoder.beginRenderPass({
-    colorAttachments: [{
-      view: swapView,
-      loadOp: 'clear',
-      storeOp: 'store',
-      clearValue: {r: 0, g: 0, b: 0, a: 1},
-    }],
+  const bg = gpuDevice.createBindGroup({
+    layout: packPipeline.getBindGroupLayout(0),
+    entries: [
+      {binding: 0, resource: {buffer: packUniformBuf}},
+      {binding: 1, resource: {buffer: rgbGpuBuffer}},
+      {binding: 2, resource: {buffer: packOutBuf, size: totalBytes}},
+    ],
   });
-  p2.setPipeline(pass2Pipeline);
-  p2.setBindGroup(0, slot.pass2BindGroup);
-  p2.draw(3, 1, 0, 0);
-  p2.end();
 
+  const totalWg = Math.ceil(totalPixels / 256);
+  const wgX = Math.min(totalWg, 65535);
+  const wgY = Math.ceil(totalWg / wgX);
+
+  const encoder = gpuDevice.createCommandEncoder();
+  const pass = encoder.beginComputePass();
+  pass.setPipeline(packPipeline);
+  pass.setBindGroup(0, bg);
+  pass.dispatchWorkgroups(wgX, wgY, 1);
+  pass.end();
+  encoder.copyBufferToBuffer(packOutBuf, 0, stagingBuf, 0, totalBytes);
   gpuDevice.queue.submit([encoder.finish()]);
+
+  await stagingBuf.mapAsync(MAP_READ, 0, totalBytes);
+  const mapped = new Uint8Array(stagingBuf.getMappedRange(0, totalBytes));
+  const frames = [];
+  for (let k = 0; k < nFrames; k++) {
+    const copy = new Uint8ClampedArray(frameBytes);
+    copy.set(mapped.subarray(k * frameBytes, (k + 1) * frameBytes));
+    frames.push(copy);
+  }
+  stagingBuf.unmap();
+  return frames;
 }
 
 async function recoverFromGpuLoss() {
@@ -910,12 +626,33 @@ async function init(url) {
 
 function convertCpuRgbToFrames(rgbTensor, index, pixels) {
   const rgb = rgbTensor.data;
+  const dims = rgbTensor.dims || [];
+  const isNhwcRgba = dims.length === 4 && dims[3] === 4;
   const isF16Bits = rgb instanceof Uint16Array;
   const lut = isF16Bits ? getF16ToU8() : null;
   const frames = [];
   for (let t = index === 0 ? 3 : 0; t < 4; t++) {
     const data = new Uint8ClampedArray(pixels * 4);
-    if (isF16Bits) {
+    if (isNhwcRgba) {
+      const base = t * pixels * 4;
+      if (isF16Bits) {
+        for (let i = 0; i < pixels * 4; i += 4) {
+          const j = base + i;
+          data[i] = lut[rgb[j]];
+          data[i + 1] = lut[rgb[j + 1]];
+          data[i + 2] = lut[rgb[j + 2]];
+          data[i + 3] = 255;
+        }
+      } else {
+        for (let i = 0; i < pixels * 4; i += 4) {
+          const j = base + i;
+          data[i] = rgb[j] * 255;
+          data[i + 1] = rgb[j + 1] * 255;
+          data[i + 2] = rgb[j + 2] * 255;
+          data[i + 3] = 255;
+        }
+      }
+    } else if (isF16Bits) {
       for (let i = 0, j = t * pixels * 3; i < pixels; i++, j++) {
         data[4 * i] = lut[rgb[j]];
         data[4 * i + 1] = lut[rgb[j + pixels]];
@@ -935,7 +672,7 @@ function convertCpuRgbToFrames(rgbTensor, index, pixels) {
   return frames;
 }
 
-async function step({id, streamId, index, h, w, z, readback = false}) {
+async function step({id, streamId, index, h, w, z}) {
   let latent = z;
   if (!latent) {
     if (preparedStreamId !== streamId || !preparedLatents || index < 0 || index >= preparedLatents.length) {
@@ -964,68 +701,21 @@ async function step({id, streamId, index, h, w, z, readback = false}) {
   const pixels = width * height;
 
   if (gpu && result.rgb.location === 'gpu-buffer') {
-    ensureUnpackPipeline();
-    ensureRing(width, height);
-    const startFrame = index === 0 ? 0 : index * 4 - 3;
-    const tStart = index === 0 ? 3 : 0;
-    const writtenSlots = [];
-    const frameIndices = [];
-
-    const encoder = gpuDevice.createCommandEncoder();
-    const pass = encoder.beginComputePass();
-    pass.setPipeline(unpackPipeline);
-    const wgX = Math.ceil(width / 8);
-    const wgY = Math.ceil(height / 8);
-
-    for (let t = tStart, k = 0; t < 4; t++, k++) {
-      const frameIndex = startFrame + k;
-      const slot = ring.slots[frameIndex % ring.slots.length];
-      slot.clipId = id;
-      slot.frameIndex = frameIndex;
-      const bg = gpuDevice.createBindGroup({
-        layout: unpackPipeline.getBindGroupLayout(0),
-        entries: [
-          {binding: 0, resource: {buffer: unpackUniformBufs[t]}},
-          {binding: 1, resource: {buffer: result.rgb.gpuBuffer}},
-          {binding: 2, resource: slot.view},
-        ],
-      });
-      pass.setBindGroup(0, bg);
-      pass.dispatchWorkgroups(wgX, wgY, 1);
-      writtenSlots.push(slot);
-      frameIndices.push(frameIndex);
-    }
-    pass.end();
-    gpuDevice.queue.submit([encoder.finish()]);
-    if (typeof gpuDevice.queue.onSubmittedWorkDone === 'function') {
-      await gpuDevice.queue.onSubmittedWorkDone();
-    }
+    const frames = await packAndReadbackFrames(result.rgb.gpuBuffer, index, pixels);
     result.rgb.dispose();
-
-    const needReadback = readback || !offscreen;
-    if (needReadback) {
-      const frames = [];
-      for (const slot of writtenSlots) {
-        frames.push(await readbackSlot(slot, width, height));
-      }
-      postMessage({type: 'frames', id, index, frames, gpu: true, ms: performance.now() - start}, frames.map(a => a.buffer));
-    } else {
-      postMessage({
-        type: 'frames',
-        id,
-        index,
-        gpu: true,
-        frameIndices,
-        capacity: ring.slots.length,
-        ms: performance.now() - start,
-      });
-    }
+    postMessage(
+      {type: 'frames', id, index, frames, gpu: true, ms: performance.now() - start},
+      frames.map(a => a.buffer),
+    );
     return;
   }
 
   const frames = convertCpuRgbToFrames(result.rgb, index, pixels);
   result.rgb.dispose();
-  postMessage({type: 'frames', id, index, frames, gpu: false, ms: performance.now() - start}, frames.map(a => a.buffer));
+  postMessage(
+    {type: 'frames', id, index, frames, gpu: false, ms: performance.now() - start},
+    frames.map(a => a.buffer),
+  );
 }
 
 self.onmessage = async ({data}) => {
@@ -1043,12 +733,6 @@ self.onmessage = async ({data}) => {
         activeReqId = data.reqId;
         activeAbort?.abort();
       }
-    } else if (data.type === 'canvas') {
-      try { attachCanvas(data.canvas); }
-      catch { if (gpu) await recoverFromGpuLoss(); }
-    } else if (data.type === 'present') {
-      try { presentFrame(data); }
-      catch { if (gpu) await recoverFromGpuLoss(); }
     } else if (data.type === 'simulateDeviceLoss') {
       if (gpu) await recoverFromGpuLoss();
     } else {

@@ -26,6 +26,8 @@ let session = null;
 let modelBytes = null;
 let loadedModelUrl = null;
 let gpuActive = false;
+let nhwcStates = false;
+let f16ToU8 = null;
 let memory = {};
 const rawCache = new Map();
 let activeCtrl = null;
@@ -119,6 +121,34 @@ async function fetchModelWithEtag(url) {
   return resp.arrayBuffer();
 }
 
+function getF16ToU8() {
+  if (f16ToU8) return f16ToU8;
+  const lut = new Uint8Array(65536);
+  for (let bits = 0; bits < 65536; bits++) {
+    const sign = (bits >>> 15) & 1;
+    const exp = (bits >>> 10) & 0x1f;
+    const frac = bits & 0x3ff;
+    let val;
+    if (exp === 0) val = (frac / 1024) * 2 ** -14;
+    else if (exp === 31) val = frac ? 0 : Infinity;
+    else val = (1 + frac / 1024) * 2 ** (exp - 15);
+    if (sign) val = -val;
+    lut[bits] = val <= 0 ? 0 : val >= 1 ? 255 : Math.round(val * 255);
+  }
+  f16ToU8 = lut;
+  return lut;
+}
+
+function detectNhwcStates(sess) {
+  const meta = sess?.inputMetadata;
+  if (!meta) return false;
+  const entry = Array.isArray(meta)
+    ? meta.find((m) => m && m.name === 'mem_0')
+    : meta.mem_0;
+  const shape = entry?.shape || entry?.dimensions;
+  return Array.isArray(shape) && shape.length === 4 && shape[3] === 256;
+}
+
 async function startSession(useGpu) {
   clearLightTaeState();
   if (session) {
@@ -133,6 +163,7 @@ async function startSession(useGpu) {
     );
   }
   session = await ort.InferenceSession.create(new Uint8Array(modelBytes), options);
+  nhwcStates = detectNhwcStates(session);
   self.postMessage({ type: 'ready', gpu: gpuActive });
 }
 
@@ -164,7 +195,7 @@ async function decodeLatentStep(index, h, w, z) {
     clearLightTaeState();
     STATE_NAMES.forEach((name, i) => {
       const s = 1 << Math.floor(i / 3);
-      const dims = [1, 256 / s, h * s, w * s];
+      const dims = nhwcStates ? [1, h * s, w * s, 256 / s] : [1, 256 / s, h * s, w * s];
       memory[name] = new ort.Tensor('float16', new Uint16Array(256 * h * w * s), dims);
     });
   }
@@ -181,6 +212,10 @@ async function decodeLatentStep(index, h, w, z) {
   }
 
   const rgb = result.rgb.data;
+  const dims = result.rgb.dims || [];
+  const isNhwcRgba = dims.length === 4 && dims[3] === 4;
+  const isF16Bits = rgb instanceof Uint16Array;
+  const lut = isF16Bits ? getF16ToU8() : null;
   const width = w * 8;
   const height = h * 8;
   const pixels = width * height;
@@ -188,11 +223,39 @@ async function decodeLatentStep(index, h, w, z) {
   const startT = index === 0 ? 3 : 0;
   for (let t = startT; t < 4; t++) {
     const rgba = new Uint8ClampedArray(pixels * 4);
-    for (let i = 0, j = t * pixels * 3; i < pixels; i++, j++) {
-      rgba[4 * i] = rgb[j] * 255;
-      rgba[4 * i + 1] = rgb[j + pixels] * 255;
-      rgba[4 * i + 2] = rgb[j + 2 * pixels] * 255;
-      rgba[4 * i + 3] = 255;
+    if (isNhwcRgba) {
+      const base = t * pixels * 4;
+      if (isF16Bits) {
+        for (let i = 0; i < pixels * 4; i += 4) {
+          const j = base + i;
+          rgba[i] = lut[rgb[j]];
+          rgba[i + 1] = lut[rgb[j + 1]];
+          rgba[i + 2] = lut[rgb[j + 2]];
+          rgba[i + 3] = 255;
+        }
+      } else {
+        for (let i = 0; i < pixels * 4; i += 4) {
+          const j = base + i;
+          rgba[i] = rgb[j] * 255;
+          rgba[i + 1] = rgb[j + 1] * 255;
+          rgba[i + 2] = rgb[j + 2] * 255;
+          rgba[i + 3] = 255;
+        }
+      }
+    } else if (isF16Bits) {
+      for (let i = 0, j = t * pixels * 3; i < pixels; i++, j++) {
+        rgba[4 * i] = lut[rgb[j]];
+        rgba[4 * i + 1] = lut[rgb[j + pixels]];
+        rgba[4 * i + 2] = lut[rgb[j + 2 * pixels]];
+        rgba[4 * i + 3] = 255;
+      }
+    } else {
+      for (let i = 0, j = t * pixels * 3; i < pixels; i++, j++) {
+        rgba[4 * i] = rgb[j] * 255;
+        rgba[4 * i + 1] = rgb[j + pixels] * 255;
+        rgba[4 * i + 2] = rgb[j + 2 * pixels] * 255;
+        rgba[4 * i + 3] = 255;
+      }
     }
     const imgData = new ImageData(rgba, width, height);
     const bmp = await createImageBitmap(imgData);

@@ -12,37 +12,27 @@ const clock = seconds => Math.floor(seconds/60)+':'+String(Math.floor(seconds%60
 const now = () => performance.now();
 const demoUrl = name => new URL('./demos/'+name, document.baseURI).href;
 const stage = $('#stage'), poster = $('#poster');
-let canvas = $('canvas');
-let screen = null, canvasTransferred = false, gpuMode = false;
-const GPU_RING_BYTES = 36 * 1024 * 1024;
-const gpuRingCapacity = (w, h) => Math.max(16, Math.min(32, Math.floor(GPU_RING_BYTES / (w * h * 4))));
+const canvas = $('canvas');
+let screen = null;
 const worker = new Worker(new URL('./decoder.js', import.meta.url), {type:'module'});
-const demos = new Map(), frames = new Map(), gpuFrames = new Map();
+const demos = new Map(), frames = new Map();
 let active, ready = false, busy = false, next = 0, id = 0, request = 0;
 let streamId = 0, preparedStreamId = 0, availableChunks = 0, totalChunks = 0;
 let playing = true, slow = false, hd = false, position = 0, total = 0;
-let started, shown = -1, lastDraw, fpsSince, displayed, capacity = 16, failure;
+let started, shown = -1, lastDraw, fpsSince, displayed, capacity = 16, failure, prebuffered = false;
 let rafId = null;
 let pendingRequest = null;
 
 function hasFrame(frame) {
-  return gpuMode ? gpuFrames.get(frame % capacity) === frame : frames.has(frame);
+  return frames.has(frame);
 }
 function clearFrames() {
   frames.clear();
-  gpuFrames.clear();
 }
 function computeCapacity(w, h) {
-  return gpuMode ? gpuRingCapacity(w, h) : Math.max(12, Math.floor(192*1024*1024/(w*h*4)));
+  return Math.max(12, Math.floor(192*1024*1024/(w*h*4)));
 }
-function ensureCpuScreen() {
-  if (canvasTransferred) {
-    const fresh = canvas.cloneNode(false);
-    canvas.replaceWith(fresh);
-    canvas = fresh;
-    canvasTransferred = false;
-    screen = null;
-  }
+function ensureScreen() {
   if (!screen) {
     screen = display(canvas);
     $('#hd').disabled = !screen.hd;
@@ -109,12 +99,8 @@ function timeline() {
 
 function draw() {
   if (!active || !hasFrame(position)) return;
-  if (gpuMode) {
-    worker.postMessage({type:'present', id, frame:position, hd});
-  } else {
-    ensureCpuScreen();
-    screen.draw(frames.get(position), active.width, active.height, hd);
-  }
+  ensureScreen();
+  screen.draw(frames.get(position), active.width, active.height, hd);
   canvas.hidden = false;
   poster.hidden = true;
   if (shown === -1) {
@@ -134,7 +120,7 @@ function draw() {
 function pump() {
   if (failure || !active || preparedStreamId !== streamId || !ready || busy || next >= availableChunks) return;
   const firstFrame = next === 0 ? 0 : next*4-3;
-  if (firstFrame > position + (playing ? Math.min(20, capacity-5) : 0)) return;
+  if (firstFrame > position + (playing ? Math.min(32, capacity-5) : 0)) return;
   busy = true;
   worker.postMessage({type:'step', id, streamId, index:next, h:active.height/8, w:active.width/8});
   if (shown < 0 || !hasFrame(position)) updateProgress();
@@ -148,19 +134,7 @@ worker.onmessage = ({data}) => {
     text('#engine', data.gpu ? 'WASM · WebGPU' : 'WASM · CPU Fallback');
     ready = data.type === 'ready';
     if (ready) {
-      if (data.gpu && !canvasTransferred && !screen && typeof canvas.transferControlToOffscreen === 'function') {
-        const offscreen = canvas.transferControlToOffscreen();
-        canvasTransferred = true;
-        gpuMode = true;
-        worker.postMessage({type:'canvas', canvas:offscreen}, [offscreen]);
-        $('#hd').disabled = false;
-        $('#hd').title = '';
-      } else if (!data.gpu) {
-        gpuMode = false;
-        ensureCpuScreen();
-      } else if (!gpuMode) {
-        ensureCpuScreen();
-      }
+      ensureScreen();
       if (active) capacity = computeCapacity(active.width, active.height);
     }
     pump();
@@ -178,12 +152,12 @@ worker.onmessage = ({data}) => {
   }
   if (data.type === 'reset') {
     ready = false;
-    gpuMode = false;
     id++;
     next = 0;
     clearFrames();
     shown = -1;
-    ensureCpuScreen();
+    prebuffered = false;
+    ensureScreen();
     status('Restarting on CPU');
     return;
   }
@@ -195,12 +169,7 @@ worker.onmessage = ({data}) => {
     report(new Error(failure));
     return;
   }
-  if (gpuMode && data.frameIndices) {
-    if (data.capacity) capacity = data.capacity;
-    for (const frameIndex of data.frameIndices) {
-      if (frameIndex < total) gpuFrames.set(frameIndex % capacity, frameIndex);
-    }
-  } else if (data.frames) {
+  if (data.frames) {
     const start = next === 0 ? 0 : next*4-3;
     data.frames.forEach((frame, i) => {
       if (start+i < total) frames.set(start+i, frame);
@@ -222,22 +191,35 @@ function updateProgress() {
 function animate(time) {
   rafId = null;
   if (!shouldAnimate()) return;
-  if (shown === position && time-lastDraw >= 1000/active.fps-1) {
+  const frameMs = 1000/active.fps;
+  if (shown === position && time-lastDraw >= frameMs-1) {
     if (position === total-1) {
       setPlaying(false);
       return;
     } else if (hasFrame(position+1)) {
-      const due = lastDraw+1000/active.fps;
-      position++;
-      draw();
-      lastDraw = Math.max(due,time-1000/active.fps);
-      displayed++;
-      if (time-fpsSince >= 500) {
-        text('#fps', (displayed*1000/(time-fpsSince)).toFixed(1)+' fps');
-        fpsSince = time;
-        displayed = 0;
+      if (!prebuffered && position === 0 && next < Math.min(3, totalChunks || availableChunks)) {
+        pump();
+      } else {
+        if (!prebuffered) {
+          prebuffered = true;
+          fpsSince = time;
+          displayed = 0;
+          lastDraw = time - frameMs;
+        }
+        const due = lastDraw+frameMs;
+        position++;
+        draw();
+        // Snap cadence to `time` after any buffer underrun so the next frame
+        // does not fire 16 ms later in a burst.
+        lastDraw = time - due > frameMs ? time : due;
+        displayed++;
+        if (time-fpsSince >= 500) {
+          text('#fps', (displayed*1000/(time-fpsSince)).toFixed(1)+' fps');
+          fpsSince = time;
+          displayed = 0;
+        }
+        pump();
       }
-      pump();
     } else {
       updateProgress();
       pump();
@@ -261,14 +243,17 @@ function seek(n) {
   if (!active || preparedStreamId !== streamId) return;
   position = Math.min(total-1, Math.max(0, n));
   timeline();
-  if (hasFrame(position)) draw();
-  else {
+  if (hasFrame(position)) {
+    prebuffered = true;
+    draw();
+  } else {
     if (position < next*4-3) {
       // The requested frame has left the bounded cache. Rebuild from state zero.
       id++;
       next = 0;
       clearFrames();
       shown = -1;
+      prebuffered = false;
       started = now();
     }
     status('Seeking · frame '+(position+1));
@@ -281,6 +266,7 @@ function startPlayback(start, available, expected) {
   started = start;
   clearFrames();
   shown = -1;
+  prebuffered = false;
   failure = null;
   preparedStreamId = streamId;
   availableChunks = available;
