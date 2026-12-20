@@ -23,6 +23,7 @@ for file in LICENSE ThirdPartyNotices.txt; do
   curl -fsSL --retry 3 "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.31.1/$file" -o "$out/ort/$file"
 done
 "$python" web/site_assets.py "$out"
+rm -rf site
 mkdir -p site
-cp -R "$out/" site/
+cp -R "$out"/. site/
 du -sh site
