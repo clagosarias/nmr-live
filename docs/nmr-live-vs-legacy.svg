@@ -1,239 +1,79 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="900" viewBox="0 0 1500 900" role="img" aria-labelledby="title desc">
-<title id="title">NMR Live vs. Conventional Generative Video</title>
-<desc id="desc">Conventional pipelines decode latents to RGB before encoding and streaming. NMR Live streams compressed NMR2 latents and decodes to RGB on the client via WebGPU or MLX.</desc>
-<rect width="1500" height="900" fill="#f6f7f5"/>
-<g font-family="Arial, sans-serif">
-<text x="58" y="54" text-anchor="start" font-size="17" fill="#006956" font-weight="700">NMR LIVE     /     GENERATIVE VIDEO ARCHITECTURE</text>
-<text x="55" y="119" text-anchor="start" font-size="54" fill="#102537" font-weight="700">When does AI video become pixels?</text>
-<text x="58" y="162" text-anchor="start" font-size="21" fill="#435a6a" font-weight="400">Video generators natively produce compact latents. The difference is where they turn into RGB frames.</text>
-<rect x="56" y="201" width="548" height="40" rx="7" fill="#102537"/>
-<text x="330.0" y="227" text-anchor="middle" font-size="16" fill="white" font-weight="700">ORIGIN</text>
-<rect x="620" y="201" width="260" height="40" rx="7" fill="#102537"/>
-<text x="750.0" y="227" text-anchor="middle" font-size="16" fill="white" font-weight="700">NETWORK</text>
-<rect x="896" y="201" width="548" height="40" rx="7" fill="#102537"/>
-<text x="1170.0" y="227" text-anchor="middle" font-size="16" fill="white" font-weight="700">CLIENT</text>
-<rect x="56" y="255" width="1388" height="245" rx="14" fill="white"/>
-<rect x="56" y="255" width="1388" height="53" rx="12" fill="#fce9df"/>
-<rect x="56" y="290" width="1388" height="18" rx="0" fill="#fce9df"/>
-<text x="80" y="290" text-anchor="start" font-size="24" fill="#ac4426" font-weight="700">01    Conventional Generative Video</text>
-<text x="1418" y="289" text-anchor="end" font-size="19" fill="#ac4426" font-weight="400">The server decodes RGB frames before re-encoding and streaming.</text>
-<rect x="620" y="308" width="260" height="192" rx="0" fill="#fce9df"/>
-<g transform="translate(186 369)">
-<rect x="-28" y="-34" width="76" height="54" rx="5" fill="#8ed9c9"/>
-<rect x="-38" y="-27" width="76" height="54" rx="5" fill="#379b90"/>
-<rect x="-48" y="-20" width="76" height="54" rx="5" fill="#103748"/>
-<rect x="-44" y="-17" width="8" height="8" rx="1" fill="#226477"/>
-<rect x="-44" y="-7" width="8" height="8" rx="1" fill="#398e90"/>
-<rect x="-44" y="3" width="8" height="8" rx="1" fill="#62ceaf"/>
-<rect x="-44" y="13" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-44" y="23" width="8" height="8" rx="1" fill="#b7f4de"/>
-<rect x="-34" y="-17" width="8" height="8" rx="1" fill="#62ceaf"/>
-<rect x="-34" y="-7" width="8" height="8" rx="1" fill="#226477"/>
-<rect x="-34" y="3" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-34" y="13" width="8" height="8" rx="1" fill="#398e90"/>
-<rect x="-34" y="23" width="8" height="8" rx="1" fill="#b7f4de"/>
-<rect x="-24" y="-17" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-24" y="-7" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-24" y="3" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-24" y="13" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-24" y="23" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-14" y="-17" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-14" y="-7" width="8" height="8" rx="1" fill="#226477"/>
-<rect x="-14" y="3" width="8" height="8" rx="1" fill="#62ceaf"/>
-<rect x="-14" y="13" width="8" height="8" rx="1" fill="#b7f4de"/>
-<rect x="-14" y="23" width="8" height="8" rx="1" fill="#398e90"/>
-<rect x="-4" y="-17" width="8" height="8" rx="1" fill="#62ceaf"/>
-<rect x="-4" y="-7" width="8" height="8" rx="1" fill="#398e90"/>
-<rect x="-4" y="3" width="8" height="8" rx="1" fill="#226477"/>
-<rect x="-4" y="13" width="8" height="8" rx="1" fill="#b7f4de"/>
-<rect x="-4" y="23" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="6" y="-17" width="8" height="8" rx="1" fill="#226477"/>
-<rect x="6" y="-7" width="8" height="8" rx="1" fill="#398e90"/>
-<rect x="6" y="3" width="8" height="8" rx="1" fill="#62ceaf"/>
-<rect x="6" y="13" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="6" y="23" width="8" height="8" rx="1" fill="#b7f4de"/>
-<rect x="16" y="-17" width="8" height="8" rx="1" fill="#62ceaf"/>
-<rect x="16" y="-7" width="8" height="8" rx="1" fill="#226477"/>
-<rect x="16" y="3" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="16" y="13" width="8" height="8" rx="1" fill="#398e90"/>
-<rect x="16" y="23" width="8" height="8" rx="1" fill="#b7f4de"/>
-</g>
-<text x="186" y="436" text-anchor="middle" font-size="22" fill="#102537" font-weight="700">Prompt → latents</text>
-<text x="186" y="466" text-anchor="middle" font-size="19" fill="#435a6a" font-weight="400">Generative model</text>
-<g transform="translate(327 369)"><path d="M-46 0H44M34 -9L44 0L34 9" stroke="#ac4426" stroke-width="3" fill="none"/></g>
-<g transform="translate(468 369)">
-<rect x="-54" y="-33" width="108" height="66" rx="6" fill="#ffb381"/>
-<circle cx="23" cy="-12" r="13" fill="#fff5c3"/>
-<path d="M-54 9L-22 -21L13 14L33 -1L54 13V29H-54Z" fill="#48758b"/>
-<path d="M-33 -11L-22 -21L-9 -8L-21 -12L-25 -9Z" fill="#fff"/>
-<path d="M-54 14L-32 6L2 19L54 8V28Q54 33 49 33H-49Q-54 33 -54 28Z" fill="#102537"/>
-</g>
-<text x="468" y="436" text-anchor="middle" font-size="22" fill="#ac4426" font-weight="700">VAE → RGB → codec</text>
-<text x="468" y="466" text-anchor="middle" font-size="19" fill="#435a6a" font-weight="400">H.264, HEVC, or AV1</text>
-<g transform="translate(609 369)"><path d="M-46 0H44M34 -9L44 0L34 9" stroke="#ac4426" stroke-width="3" fill="none"/></g>
-<g transform="translate(750 369)">
-<rect x="-58" y="-18.0" width="6" height="36" rx="3" fill="#ac4426"/>
-<rect x="-48" y="-27.0" width="6" height="54" rx="3" fill="#ac4426"/>
-<rect x="-38" y="-12.0" width="6" height="24" rx="3" fill="#ac4426"/>
-<rect x="-28" y="-23.0" width="6" height="46" rx="3" fill="#ac4426"/>
-<rect x="-18" y="-31.0" width="6" height="62" rx="3" fill="#ac4426"/>
-<rect x="-8" y="-19.0" width="6" height="38" rx="3" fill="#ac4426"/>
-<rect x="2" y="-13.0" width="6" height="26" rx="3" fill="#ac4426"/>
-<rect x="12" y="-27.0" width="6" height="54" rx="3" fill="#ac4426"/>
-<rect x="22" y="-21.0" width="6" height="42" rx="3" fill="#ac4426"/>
-<rect x="32" y="-15.0" width="6" height="30" rx="3" fill="#ac4426"/>
-<rect x="42" y="-29.0" width="6" height="58" rx="3" fill="#ac4426"/>
-<rect x="52" y="-17.0" width="6" height="34" rx="3" fill="#ac4426"/>
-</g>
-<text x="750" y="436" text-anchor="middle" font-size="22" fill="#102537" font-weight="700">Compressed video</text>
-<text x="750" y="466" text-anchor="middle" font-size="19" fill="#435a6a" font-weight="400">Encoded RGB frames</text>
-<g transform="translate(891 369)"><path d="M-46 0H44M34 -9L44 0L34 9" stroke="#ac4426" stroke-width="3" fill="none"/></g>
-<g transform="translate(1032 369)">
-<rect x="-19.0" y="-30" width="38" height="14" rx="4" fill="#ac4426"/>
-<rect x="-34.0" y="-7" width="68" height="14" rx="4" fill="#ac4426"/>
-<rect x="-49.0" y="16" width="98" height="14" rx="4" fill="#ac4426"/>
-</g>
-<text x="1032" y="436" text-anchor="middle" font-size="22" fill="#102537" font-weight="700">Video decode</text>
-<text x="1032" y="466" text-anchor="middle" font-size="19" fill="#435a6a" font-weight="400">Pixel codec</text>
-<g transform="translate(1173 369)"><path d="M-46 0H44M34 -9L44 0L34 9" stroke="#ac4426" stroke-width="3" fill="none"/></g>
-<g transform="translate(1314 369)">
-<rect x="-54" y="-33" width="108" height="66" rx="6" fill="#ffb381"/>
-<circle cx="23" cy="-12" r="13" fill="#fff5c3"/>
-<path d="M-54 9L-22 -21L13 14L33 -1L54 13V29H-54Z" fill="#48758b"/>
-<path d="M-33 -11L-22 -21L-9 -8L-21 -12L-25 -9Z" fill="#fff"/>
-<path d="M-54 14L-32 6L2 19L54 8V28Q54 33 49 33H-49Q-54 33 -54 28Z" fill="#102537"/>
-</g>
-<text x="1314" y="436" text-anchor="middle" font-size="22" fill="#102537" font-weight="700">Display</text>
-<text x="1314" y="466" text-anchor="middle" font-size="19" fill="#435a6a" font-weight="400">RGB frames</text>
-<rect x="56" y="515" width="1388" height="245" rx="14" fill="white"/>
-<rect x="56" y="515" width="1388" height="53" rx="12" fill="#d7f3e9"/>
-<rect x="56" y="550" width="1388" height="18" rx="0" fill="#d7f3e9"/>
-<text x="80" y="550" text-anchor="start" font-size="24" fill="#006956" font-weight="700">02    NMR Live · Zero-Pixel Wire</text>
-<text x="1418" y="549" text-anchor="end" font-size="19" fill="#006956" font-weight="400">The client decodes latents locally — and can edit or upgrade them first.</text>
-<rect x="620" y="568" width="260" height="192" rx="0" fill="#d7f3e9"/>
-<g transform="translate(186 629)">
-<rect x="-28" y="-34" width="76" height="54" rx="5" fill="#8ed9c9"/>
-<rect x="-38" y="-27" width="76" height="54" rx="5" fill="#379b90"/>
-<rect x="-48" y="-20" width="76" height="54" rx="5" fill="#103748"/>
-<rect x="-44" y="-17" width="8" height="8" rx="1" fill="#226477"/>
-<rect x="-44" y="-7" width="8" height="8" rx="1" fill="#398e90"/>
-<rect x="-44" y="3" width="8" height="8" rx="1" fill="#62ceaf"/>
-<rect x="-44" y="13" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-44" y="23" width="8" height="8" rx="1" fill="#b7f4de"/>
-<rect x="-34" y="-17" width="8" height="8" rx="1" fill="#62ceaf"/>
-<rect x="-34" y="-7" width="8" height="8" rx="1" fill="#226477"/>
-<rect x="-34" y="3" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-34" y="13" width="8" height="8" rx="1" fill="#398e90"/>
-<rect x="-34" y="23" width="8" height="8" rx="1" fill="#b7f4de"/>
-<rect x="-24" y="-17" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-24" y="-7" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-24" y="3" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-24" y="13" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-24" y="23" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-14" y="-17" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-14" y="-7" width="8" height="8" rx="1" fill="#226477"/>
-<rect x="-14" y="3" width="8" height="8" rx="1" fill="#62ceaf"/>
-<rect x="-14" y="13" width="8" height="8" rx="1" fill="#b7f4de"/>
-<rect x="-14" y="23" width="8" height="8" rx="1" fill="#398e90"/>
-<rect x="-4" y="-17" width="8" height="8" rx="1" fill="#62ceaf"/>
-<rect x="-4" y="-7" width="8" height="8" rx="1" fill="#398e90"/>
-<rect x="-4" y="3" width="8" height="8" rx="1" fill="#226477"/>
-<rect x="-4" y="13" width="8" height="8" rx="1" fill="#b7f4de"/>
-<rect x="-4" y="23" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="6" y="-17" width="8" height="8" rx="1" fill="#226477"/>
-<rect x="6" y="-7" width="8" height="8" rx="1" fill="#398e90"/>
-<rect x="6" y="3" width="8" height="8" rx="1" fill="#62ceaf"/>
-<rect x="6" y="13" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="6" y="23" width="8" height="8" rx="1" fill="#b7f4de"/>
-<rect x="16" y="-17" width="8" height="8" rx="1" fill="#62ceaf"/>
-<rect x="16" y="-7" width="8" height="8" rx="1" fill="#226477"/>
-<rect x="16" y="3" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="16" y="13" width="8" height="8" rx="1" fill="#398e90"/>
-<rect x="16" y="23" width="8" height="8" rx="1" fill="#b7f4de"/>
-</g>
-<text x="186" y="696" text-anchor="middle" font-size="22" fill="#102537" font-weight="700">Prompt → latents</text>
-<text x="186" y="726" text-anchor="middle" font-size="19" fill="#435a6a" font-weight="400">Cloud or local Wan · 16ch</text>
-<g transform="translate(327 629)"><path d="M-46 0H44M34 -9L44 0L34 9" stroke="#006956" stroke-width="3" fill="none"/></g>
-<g transform="translate(468 629)">
-<rect x="-49.0" y="-30" width="98" height="14" rx="4" fill="#006956"/>
-<rect x="-34.0" y="-7" width="68" height="14" rx="4" fill="#006956"/>
-<rect x="-19.0" y="16" width="38" height="14" rx="4" fill="#006956"/>
-</g>
-<text x="468" y="696" text-anchor="middle" font-size="22" fill="#102537" font-weight="700">Latent packing</text>
-<text x="468" y="726" text-anchor="middle" font-size="19" fill="#435a6a" font-weight="400">NMR2 codec (C99)</text>
-<g transform="translate(609 629)"><path d="M-46 0H44M34 -9L44 0L34 9" stroke="#006956" stroke-width="3" fill="none"/></g>
-<g transform="translate(750 629)">
-<rect x="-58" y="-18.0" width="6" height="36" rx="3" fill="#006956"/>
-<rect x="-48" y="-27.0" width="6" height="54" rx="3" fill="#006956"/>
-<rect x="-38" y="-12.0" width="6" height="24" rx="3" fill="#006956"/>
-<rect x="-28" y="-23.0" width="6" height="46" rx="3" fill="#006956"/>
-<rect x="-18" y="-31.0" width="6" height="62" rx="3" fill="#006956"/>
-<rect x="-8" y="-19.0" width="6" height="38" rx="3" fill="#006956"/>
-<rect x="2" y="-13.0" width="6" height="26" rx="3" fill="#006956"/>
-<rect x="12" y="-27.0" width="6" height="54" rx="3" fill="#006956"/>
-<rect x="22" y="-21.0" width="6" height="42" rx="3" fill="#006956"/>
-<rect x="32" y="-15.0" width="6" height="30" rx="3" fill="#006956"/>
-<rect x="42" y="-29.0" width="6" height="58" rx="3" fill="#006956"/>
-<rect x="52" y="-17.0" width="6" height="34" rx="3" fill="#006956"/>
-</g>
-<text x="750" y="696" text-anchor="middle" font-size="22" fill="#102537" font-weight="700">Compressed latents</text>
-<text x="750" y="726" text-anchor="middle" font-size="19" fill="#435a6a" font-weight="400">NMR2 / .nmrl stream</text>
-<g transform="translate(891 629)"><path d="M-46 0H44M34 -9L44 0L34 9" stroke="#006956" stroke-width="3" fill="none"/></g>
-<g transform="translate(1032 629)">
-<rect x="-28" y="-34" width="76" height="54" rx="5" fill="#8ed9c9"/>
-<rect x="-38" y="-27" width="76" height="54" rx="5" fill="#379b90"/>
-<rect x="-48" y="-20" width="76" height="54" rx="5" fill="#103748"/>
-<rect x="-44" y="-17" width="8" height="8" rx="1" fill="#226477"/>
-<rect x="-44" y="-7" width="8" height="8" rx="1" fill="#398e90"/>
-<rect x="-44" y="3" width="8" height="8" rx="1" fill="#62ceaf"/>
-<rect x="-44" y="13" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-44" y="23" width="8" height="8" rx="1" fill="#b7f4de"/>
-<rect x="-34" y="-17" width="8" height="8" rx="1" fill="#62ceaf"/>
-<rect x="-34" y="-7" width="8" height="8" rx="1" fill="#226477"/>
-<rect x="-34" y="3" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-34" y="13" width="8" height="8" rx="1" fill="#398e90"/>
-<rect x="-34" y="23" width="8" height="8" rx="1" fill="#b7f4de"/>
-<rect x="-24" y="-17" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-24" y="-7" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-24" y="3" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-24" y="13" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-24" y="23" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-14" y="-17" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="-14" y="-7" width="8" height="8" rx="1" fill="#226477"/>
-<rect x="-14" y="3" width="8" height="8" rx="1" fill="#62ceaf"/>
-<rect x="-14" y="13" width="8" height="8" rx="1" fill="#b7f4de"/>
-<rect x="-14" y="23" width="8" height="8" rx="1" fill="#398e90"/>
-<rect x="-4" y="-17" width="8" height="8" rx="1" fill="#62ceaf"/>
-<rect x="-4" y="-7" width="8" height="8" rx="1" fill="#398e90"/>
-<rect x="-4" y="3" width="8" height="8" rx="1" fill="#226477"/>
-<rect x="-4" y="13" width="8" height="8" rx="1" fill="#b7f4de"/>
-<rect x="-4" y="23" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="6" y="-17" width="8" height="8" rx="1" fill="#226477"/>
-<rect x="6" y="-7" width="8" height="8" rx="1" fill="#398e90"/>
-<rect x="6" y="3" width="8" height="8" rx="1" fill="#62ceaf"/>
-<rect x="6" y="13" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="6" y="23" width="8" height="8" rx="1" fill="#b7f4de"/>
-<rect x="16" y="-17" width="8" height="8" rx="1" fill="#62ceaf"/>
-<rect x="16" y="-7" width="8" height="8" rx="1" fill="#226477"/>
-<rect x="16" y="3" width="8" height="8" rx="1" fill="#307c89"/>
-<rect x="16" y="13" width="8" height="8" rx="1" fill="#398e90"/>
-<rect x="16" y="23" width="8" height="8" rx="1" fill="#b7f4de"/>
-</g>
-<text x="1032" y="696" text-anchor="middle" font-size="22" fill="#102537" font-weight="700">Unpack + latent ops</text>
-<text x="1032" y="726" text-anchor="middle" font-size="19" fill="#435a6a" font-weight="400">WASM SIMD · C99 CPU</text>
-<g transform="translate(1173 629)"><path d="M-46 0H44M34 -9L44 0L34 9" stroke="#006956" stroke-width="3" fill="none"/></g>
-<g transform="translate(1314 629)">
-<rect x="-54" y="-33" width="108" height="66" rx="6" fill="#ffb381"/>
-<circle cx="23" cy="-12" r="13" fill="#fff5c3"/>
-<path d="M-54 9L-22 -21L13 14L33 -1L54 13V29H-54Z" fill="#48758b"/>
-<path d="M-33 -11L-22 -21L-9 -8L-21 -12L-25 -9Z" fill="#fff"/>
-<path d="M-54 14L-32 6L2 19L54 8V28Q54 33 49 33H-49Q-54 33 -54 28Z" fill="#102537"/>
-</g>
-<text x="1314" y="696" text-anchor="middle" font-size="22" fill="#006956" font-weight="700">First RGB → display</text>
-<text x="1314" y="726" text-anchor="middle" font-size="19" fill="#435a6a" font-weight="400">WebGPU · MLX decoders</text>
-<rect x="56" y="784" width="1388" height="2" rx="0" fill="#cedad7"/>
-<text x="56" y="820" text-anchor="start" font-size="20" fill="#006956" font-weight="700">During generation</text>
-<text x="56" y="853" text-anchor="start" font-size="20" fill="#435a6a" font-weight="400">Mid-stream prompt updates steer upcoming causal blocks on the fly.</text>
-<text x="765" y="820" text-anchor="start" font-size="20" fill="#006956" font-weight="700">During playback</text>
-<text x="765" y="853" text-anchor="start" font-size="20" fill="#435a6a" font-weight="400">Interpolate 2× slow-mo, morph scenes, or swap decoders (0 wire bytes).</text>
-</g></svg>
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="1440" height="480" viewBox="0 0 1440 480"
+     role="img" aria-labelledby="title description">
+  <title id="title">Where neural decoding happens</title>
+  <desc id="description">Both paths start with the same model latents. Conventional streaming runs the neural decoder on the server and sends encoded video. NMR Live sends compressed latents and runs the neural decoder on the client.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10"
+            orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 10 5 0 10Z" fill="#303c44"/>
+    </marker>
+    <g id="neural">
+      <rect x="-78" y="-45" width="156" height="90" rx="4" fill="#e6f5f0" stroke="#087059" stroke-width="2.4"/>
+      <text fill="#065f4c" font-weight="700"><tspan x="0" y="-6">Neural</tspan><tspan x="0" y="24">decoder</tspan></text>
+    </g>
+  </defs>
+
+  <rect width="1440" height="480" fill="#fff"/>
+  <rect x="590" width="260" height="480" fill="#f5f7f8"/>
+  <path d="M590 0V480M850 0V480" stroke="#c6ced2" stroke-width="1.5" stroke-dasharray="6 6"/>
+
+  <g font-family="Helvetica Neue, Arial, sans-serif" font-size="26" text-anchor="middle" fill="#1e2931">
+    <g font-family="Menlo, Consolas, monospace" font-size="22" letter-spacing="3" fill="#56646e">
+      <text x="295" y="49">SERVER</text>
+      <text x="720" y="49">NETWORK</text>
+      <text x="1145" y="49">CLIENT</text>
+      <path d="M34 41H214M376 41H555M885 41H1064M1226 41H1406" stroke="#c6ced2" stroke-width="1.5"/>
+    </g>
+
+    <g transform="translate(0 19)">
+      <!-- Shared input and output -->
+      <g transform="translate(0 34)" stroke="#303c44" stroke-width="2.2" fill="#fff" stroke-linejoin="round">
+        <path d="M32 242V202H92V210H40V242Z M40 250V210H100V218H48V250Z M48 258V218H108V258Z"/>
+        <path d="M63 218V258M78 218V258M93 218V258M48 231H108M48 245H108" stroke-width="1.5"/>
+        <rect x="1332" y="208" width="76" height="46" rx="2"/>
+        <path d="M1332 247 1354 225 1370 241 1383 228 1408 250"/>
+        <circle cx="1391" cy="219" r="4"/>
+      </g>
+      <text x="70" y="331" font-size="24">Latents</text>
+      <text x="1370" y="331" font-size="24">RGB</text>
+
+      <!-- Same neural decoder stage, on opposite sides of the network. -->
+      <g fill="none" stroke="#303c44" stroke-width="2.2" marker-end="url(#arrow)">
+        <path d="M145 265V169H184"/>
+        <path d="M108 265H145V360H398"/>
+        <path d="M340 169H398"/>
+        <path d="M554 169H886"/>
+        <path d="M554 360H886"/>
+        <path d="M1042 360H1100"/>
+        <path d="M1042 169H1295V265" marker-end="none"/>
+        <path d="M1256 360H1295V265H1330"/>
+      </g>
+      <circle cx="145" cy="265" r="4.6" fill="#303c44"/>
+      <circle cx="1295" cy="265" r="4.6" fill="#303c44"/>
+
+      <g text-anchor="start" font-size="28" font-weight="700">
+        <text x="184" y="101">Conventional</text>
+        <text x="184" y="293">NMR Live</text>
+      </g>
+      <g fill="#fff" stroke="#6e7c84" stroke-width="2">
+        <rect x="398" y="124" width="156" height="90" rx="4"/>
+        <rect x="886" y="124" width="156" height="90" rx="4"/>
+        <rect x="398" y="315" width="156" height="90" rx="4"/>
+        <rect x="886" y="315" width="156" height="90" rx="4"/>
+      </g>
+      <use xlink:href="#neural" x="262" y="169"/>
+      <use xlink:href="#neural" x="1178" y="360"/>
+      <text><tspan x="476" y="163">Video</tspan><tspan x="476" y="193">encoder</tspan></text>
+      <text><tspan x="964" y="163">Video</tspan><tspan x="964" y="193">decoder</tspan></text>
+      <text><tspan x="476" y="354">NMR2</tspan><tspan x="476" y="384">packer</tspan></text>
+      <text><tspan x="964" y="354">NMR2</tspan><tspan x="964" y="384">unpacker</tspan></text>
+
+      <text x="720" y="147" font-weight="500">Encoded video</text>
+      <text x="720" y="338" font-weight="500">Encoded latents</text>
+      <g fill="#53616a" font-family="Menlo, Consolas, monospace" font-size="21">
+        <text x="720" y="205">H.264 / AV1</text>
+        <text x="720" y="396">.nmrl</text>
+      </g>
+    </g>
+  </g>
+</svg>

@@ -4,7 +4,9 @@ Conventional AI video pipelines synthesize latents on the server, run a heavy 3D
 
 **NMR Live** moves the pixel boundary all the way to the client: compressed 16-channel latents travel directly over the wire in a deterministic `.nmrl` container (`NMR2`), allowing the client — whether a **Browser WebGPU + WASM** tab or an **Apple Silicon MLX** device — to unpack, edit, morph, upscale, or hot-swap neural decoders before a single RGB pixel is ever rendered.
 
-![When does AI video become pixels?](nmr-live-vs-legacy.png)
+![Conventional streaming decodes latents on the server and sends encoded video. NMR Live sends compressed latents and runs the neural decoder on the client.](nmr-live-vs-legacy.png)
+
+The highlighted neural decoder converts latents into RGB frames. In NMR Live, this step happens after the client unpacks the stream.
 
 ---
 
