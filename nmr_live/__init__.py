@@ -1,4 +1,4 @@
-"""NMR Live: Zero-pixel-intermediate generative neural media runtime for Apple Silicon."""
+"""NMR Live: Generate once, stream the latents, render on device — latent video streaming and programmable neural playback."""
 
 from __future__ import annotations
 

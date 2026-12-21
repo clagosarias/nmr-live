@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "nmr-live"
 version = "0.1.0"
-description = "Zero-pixel-intermediate causal neural media runtime for Apple Silicon (Self-Forcing INT8 + 4-bit UMT5 + NMR2 + LightTAE v2)"
+description = "Generate once. Stream the latents. Render on device — latent video streaming and programmable neural playback for browsers and Apple Silicon."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]

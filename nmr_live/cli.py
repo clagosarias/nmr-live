@@ -23,7 +23,7 @@ from nmr_live.runtime import (
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="nmr-live",
-        description="NMR Live: Zero-pixel-intermediate causal generative video & neural codec runtime for Apple Silicon.",
+        description="NMR Live: Latent video streaming and on-device neural playback for Apple Silicon.",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
