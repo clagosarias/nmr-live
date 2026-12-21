@@ -41,13 +41,13 @@ void main(){
 }`;
 
 export function display(canvas) {
-  const gl = canvas.getContext('webgl2', {alpha:false, antialias:false, preserveDrawingBuffer:true});
+  const gl = canvas.getContext('webgl2', {alpha:false, antialias:false, preserveDrawingBuffer:false});
   if (!gl) {
     const ctx = canvas.getContext('2d');
     return {hd:false, draw(data, w, h) {
       if (canvas.width !== w || canvas.height !== h) { canvas.width=w; canvas.height=h; }
       ctx.putImageData(new ImageData(data,w,h),0,0);
-    }};
+    }, redraw() {}};
   }
   const program = gl.createProgram();
   for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
@@ -65,8 +65,8 @@ export function display(canvas) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  let textureWidth = 0, textureHeight = 0;
-  return {hd:true, draw(data, w, h, enhance) {
+  let textureWidth = 0, textureHeight = 0, lastEnhance = false;
+  function present(w, h, enhance) {
     const scale = enhance ? 2 : 1;
     if (canvas.width !== w*scale || canvas.height !== h*scale) {
       canvas.width = w*scale;
@@ -74,6 +74,10 @@ export function display(canvas) {
       gl.viewport(0,0,canvas.width,canvas.height);
     }
     gl.uniform1i(hd, +enhance);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+    lastEnhance = !!enhance;
+  }
+  return {hd:true, draw(data, w, h, enhance) {
     if (textureWidth !== w || textureHeight !== h) {
       gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,data);
       textureWidth = w;
@@ -81,6 +85,8 @@ export function display(canvas) {
     } else {
       gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,data);
     }
-    gl.drawArrays(gl.TRIANGLES,0,3);
+    present(w, h, enhance);
+  }, redraw(enhance = lastEnhance) {
+    if (textureWidth > 0 && textureHeight > 0) present(textureWidth, textureHeight, enhance);
   }};
 }

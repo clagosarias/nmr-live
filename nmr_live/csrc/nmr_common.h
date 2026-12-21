@@ -367,6 +367,31 @@ extern NMR_API const float *nmr_decoder_get_klt_u(const nmr_decoder_t *dec);
 extern NMR_API const float *nmr_decoder_get_klt_inv_w(const nmr_decoder_t *dec);
 extern NMR_API const float *nmr_decoder_get_z_hat_prev(const nmr_decoder_t *dec);
 
+/* Client latent transforms (defined in nmr_decoder.c). */
+extern NMR_API int32_t nmr_slerp_f32(
+    const float *a,
+    const float *b,
+    int32_t channels,
+    int32_t plane,
+    float t,
+    float *out
+);
+extern NMR_API int32_t nmr_latent_channel_stats_f32(
+    const float *chunk,
+    int32_t channels,
+    int32_t plane,
+    double *sum_io,
+    double *ss_io
+);
+extern NMR_API int32_t nmr_latent_affine_f32(
+    const float *src,
+    float *dst,
+    int32_t channels,
+    int32_t plane,
+    const float *scale,
+    const float *bias
+);
+
 /* Shared inline rANS and scalar primitives. */
 #if !defined(NMR_DECODER_ONLY)
 static inline void rans_enc_put(

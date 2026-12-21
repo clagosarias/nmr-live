@@ -133,53 +133,37 @@ export function parseLiveInit(bytes) {
 
 export function createLiveDecoder(initBytes, wasm) {
   const header = parseLiveInit(initBytes);
-  const {channels: c, lat_h: h, lat_w: w, flags, scales} = header;
-  const bh = Math.ceil(h / 8), bw = Math.ceil(w / 8), blocks = bh * bw;
-  const plane = h * w, size = c * plane, coeffs = c * blocks * 64;
+  const {channels: c, lat_h: h, lat_w: w} = header;
+  const bh = Math.ceil(h / 8), bw = Math.ceil(w / 8);
+  const size = c * h * w, coeffs = c * bh * bw * 64;
   if (coeffs > 8_388_608) throw Error('Latent dimensions too large');
-  const allocated = [];
-  function alloc(n) {
-    const p = wasm._malloc(n);
-    if (!p) throw Error('Insufficient memory for live NMR2');
-    allocated.push(p);
-    return p;
-  }
-  let rawCap = 65536;
-  let raw = wasm._malloc(rawCap);
-  if (!raw) throw Error('Insufficient memory for live NMR2');
-  let disposed = false;
-  let chunkCount = 0;
 
-  let q, rec, alpha, pred, residual, ref, out, scale, inverse, basis, mean, mv, delta, split, sub;
+  let rawCap = Math.max(65536, initBytes.byteLength);
+  let raw = wasm._malloc(rawCap);
+  let out = 0;
+  let dec = 0;
+  let disposed = false;
+
   try {
-    q = alloc(coeffs * 2); rec = alloc(coeffs * 4);
-    alpha = alloc(c * 6 * 4); pred = alloc(size * 4); residual = alloc(size * 4);
-    ref = alloc(size * 4); out = alloc(size * 4); scale = alloc(c * 4);
-    inverse = alloc(c * c * 4); basis = alloc(c * c * 4); mean = alloc(c * 4);
-    mv = alloc(blocks * 2); delta = alloc(blocks * 2); split = alloc(blocks); sub = alloc(blocks * 8);
-    wasm.HEAPF32.set(scales, scale / 4);
+    if (!raw) throw Error('Insufficient memory for live NMR2');
+    out = wasm._malloc(size * 4);
+    if (!out) throw Error('Insufficient memory for live NMR2');
+    wasm.HEAPU8.set(initBytes, raw);
+    dec = wasm._nmr_decoder_init_live(raw, initBytes.byteLength);
+    if (!dec) throw Error('Invalid live NMR2 init header');
   } catch (err) {
-    wasm._free(raw);
-    for (const p of allocated) wasm._free(p);
+    if (dec) wasm._nmr_decoder_destroy(dec);
+    if (out) wasm._free(out);
+    if (raw) wasm._free(raw);
     throw err;
   }
-
-  function transform(means, u) {
-    wasm.HEAPF32.set(means, mean / 4);
-    wasm.HEAPF32.set(u, basis / 4);
-    for (let i = 0; i < c; i++) {
-      const weight = Math.fround(1 / Math.max(scales[i], 1e-6));
-      for (let j = 0; j < c; j++) wasm.HEAPF32[inverse / 4 + i * c + j] = u[j * c + i] * weight;
-    }
-  }
-  transform(header.means, header.klt_u);
 
   function dispose() {
     if (disposed) return;
     disposed = true;
+    if (dec) { wasm._nmr_decoder_destroy(dec); dec = 0; }
+    if (out) { wasm._free(out); out = 0; }
     if (raw) { wasm._free(raw); raw = 0; }
-    for (const p of allocated) wasm._free(p);
-    allocated.length = 0;
   }
 
   function decodeChunk(chunk) {
@@ -196,52 +180,9 @@ export function createLiveDecoder(initBytes, wasm) {
       rawCap = nextCap;
     }
     wasm.HEAPU8.set(chunk, raw);
-    const r = new Reader(chunk), tag = r.u8(), intra = !(tag & 1);
-    if (tag > 7) throw Error('Invalid NMR2 chunk tag');
-    if (!intra && chunkCount === 0) throw Error('Missing reference frame');
-    let previous = ref;
-    if (tag === 6 || tag === 7) {
-      const means = r.floats(c), u = r.floats(c * c);
-      if (tag === 7) {
-        wasm.HEAPF32.set(u, inverse / 4);
-        wasm.HEAPF32.set(means, alpha / 4);
-        wasm._rotate_reference(ref, basis, inverse, mean, alpha, scale, c, plane, out);
-        previous = out;
-      }
-      transform(means, u);
-    }
-    let mult = tag === 0 ? .65 : tag === 4 ? .75 : 1;
-    if (!intra) {
-      const compact = tag !== 1, pf = compact ? r.u8() : 0;
-      if (pf > 15 || (pf & 12) === 12) throw Error('Reserved P flags');
-      mult = pf & 4 ? 1.02 : pf & 8 ? .85 : tag >= 5 ? .75 : 1;
-      const readLength = () => !compact || (pf & 2) ? r.u32() : r.u16();
-      const lm = readLength(), lf = readLength(), ls = readLength(), count = r.u16();
-      if (count > blocks * 4) throw Error('Invalid split count');
-      check(wasm._rans_decode_int8_stream(raw + r.take(lm), lm, blocks * 2, delta), 'motion');
-      if (pf & 1) {
-        check(wasm._nmr_decode_mv8_2d_median(delta, bh, bw, mv), 'median');
-      } else {
-        const heap = wasm.HEAPU8;
-        for (let i = 0; i < blocks * 2; i++)
-          heap[mv + i] = heap[delta + i] + (i % (bw * 2) >= 2 ? heap[mv + i - 2] : 0);
-      }
-      const unpackFlags = compact ? wasm._rans_decode_split_flags : wasm._rans_decode_int8_stream;
-      check(unpackFlags(raw + r.take(lf), lf, blocks, split), 'split flags');
-      const subPayload = raw + r.take(ls);
-      if (count) check(wasm._rans_decode_int8_stream(subPayload, ls, count * 2, sub), 'sub-motion');
-      check(wasm._mc_reconstruct_f32(previous, c, h, w, mv, split, sub, count,
-        flags & 4 ? 4 : 2, flags & 16 ? 1 : 0, pred), 'prediction');
-    }
-    const payload = raw + r.pos, n = length - r.pos;
-    check(wasm._rans_decode_blocks_2d(payload, n, c, bh, bw, q), 'coefficients');
-    check(chunk[r.pos] === 3 ? wasm._nmr_derive_rans_band_alphas(q, c, blocks, alpha)
-      : wasm._nmr_extract_rans_band_alphas(payload, n, c, alpha), 'band alphas');
-    check(wasm._nmr_dequantize_v2_blocks(q, c, bh, bw, steps[header.quality] * mult, alpha, +intra, rec), 'quantization');
-    check(wasm._nmr_idct8_2d_cpu(rec, c, bh, bw, h, w, residual), 'IDCT');
-    check(wasm._finish_chunk(ref, intra ? 0 : pred, residual, inverse, mean, c, plane, out), 'KLT');
-    chunkCount++;
-    return wasm.HEAPF32.slice(out / 4, out / 4 + size);
+    check(wasm._nmr_decoder_decode_chunk(dec, raw, length, 1, out), 'chunk');
+    const start = out >>> 2;
+    return wasm.HEAPF32.slice(start, start + size);
   }
 
   return { header, decodeChunk, dispose };
@@ -272,11 +213,26 @@ export async function readStream(source, size, wasm, validate, onChunk, shouldCa
     const header = parseNmrl(bytes);
     if (shouldCancel?.()) return null;
     validate(header);
+    const scalesBytes = 4 * header.channels * (2 + header.channels);
+    const chunkIndexBytes = 4 * header.n_chunks;
+    const audit = {
+      header: 30,
+      metadata: header.payload_offset - 30 - scalesBytes - chunkIndexBytes,
+      scales: scalesBytes,
+      chunk_index: chunkIndexBytes,
+      i_chunk: 0,
+      p_chunks: 0,
+    };
     steps = decodeChunks(bytes, wasm, header);
     for (let t = 0; t < n_chunks; t++) {
       if (shouldCancel?.()) return null;
-      if (!(await fill(header.chunk_offsets[t] + header.chunk_lengths[t]))) return null;
+      const offset = header.chunk_offsets[t];
+      const length = header.chunk_lengths[t];
+      if (!(await fill(offset + length))) return null;
       if (shouldCancel?.()) return null;
+      const tag = bytes[offset];
+      if (tag > 7) throw Error('Invalid NMR2 chunk');
+      audit[tag & 1 ? 'p_chunks' : 'i_chunk'] += length;
       const start = performance.now();
       const chunk = steps.next().value;
       ms += performance.now()-start;
@@ -286,7 +242,7 @@ export async function readStream(source, size, wasm, validate, onChunk, shouldCa
     }
     if (shouldCancel?.()) return null;
     if (!(await reader.read()).done) throw Error('Trailing NMR2 data');
-    return {audit: auditNmrl(bytes), ms};
+    return {audit, ms};
   } finally {
     steps?.return();
     await reader.cancel().catch(() => {});
@@ -294,7 +250,7 @@ export async function readStream(source, size, wasm, validate, onChunk, shouldCa
 }
 
 // Wan streams are arrays of Float32Array chunks in [16,H,W] order.
-function slerp(a, b, t) {
+function slerpScalar(a, b, t) {
   if (a.length !== b.length) throw Error('Latent dimensions differ');
   const result = new Float32Array(a.length), plane = a.length/16;
   for (let p = 0; p < plane; p++) {
@@ -318,19 +274,113 @@ function slerp(a, b, t) {
   return result;
 }
 
-export function slerpInterpolate2x(latents) {
-  return latents.flatMap((z, i) => i ? [slerp(latents[i-1], z, .5), z] : [z]);
+function slerpPairsWasm(pairs, wasm) {
+  const n = pairs.length;
+  if (!n) return [];
+  const size = pairs[0][0].length;
+  const plane = size / 16;
+  const byteLen = size * 4;
+  let pa = 0, pb = 0, po = 0;
+  try {
+    pa = wasm._malloc(byteLen);
+    pb = wasm._malloc(byteLen);
+    po = wasm._malloc(byteLen);
+    if (!pa || !pb || !po) throw Error('Insufficient memory for SLERP');
+    const results = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const [a, b, t] = pairs[i];
+      if (a.length !== size || b.length !== size) throw Error('Latent dimensions differ');
+      wasm.HEAPF32.set(a, pa >>> 2);
+      wasm.HEAPF32.set(b, pb >>> 2);
+      check(wasm._nmr_slerp_f32(pa, pb, 16, plane, t, po), 'slerp');
+      const start = po >>> 2;
+      results[i] = wasm.HEAPF32.slice(start, start + size);
+    }
+    return results;
+  } finally {
+    if (po) wasm._free(po);
+    if (pb) wasm._free(pb);
+    if (pa) wasm._free(pa);
+  }
 }
 
-export function morphLatentStreams(a, b, transitionChunks) {
+export function slerpInterpolate2x(latents, wasm = null) {
+  if (latents.length <= 1) return latents.slice();
+  if (wasm && typeof wasm._nmr_slerp_f32 === 'function') {
+    const pairs = [];
+    for (let i = 1; i < latents.length; i++) pairs.push([latents[i - 1], latents[i], 0.5]);
+    const mids = slerpPairsWasm(pairs, wasm);
+    const out = new Array(latents.length * 2 - 1);
+    out[0] = latents[0];
+    for (let i = 1; i < latents.length; i++) {
+      out[2 * i - 1] = mids[i - 1];
+      out[2 * i] = latents[i];
+    }
+    return out;
+  }
+  return latents.flatMap((z, i) => i ? [slerpScalar(latents[i-1], z, .5), z] : [z]);
+}
+
+export function morphLatentStreams(a, b, transitionChunks, wasm = null) {
   const k = Math.max(0, Math.min(Math.trunc(transitionChunks), a.length, b.length));
-  const blend = Array.from({length: k}, (_, i) => slerp(a[a.length-k+i], b[i], (i+1)/(k+1)));
+  let blend;
+  if (k > 0 && wasm && typeof wasm._nmr_slerp_f32 === 'function') {
+    const pairs = Array.from({length: k}, (_, i) => [a[a.length - k + i], b[i], (i + 1) / (k + 1)]);
+    blend = slerpPairsWasm(pairs, wasm);
+  } else {
+    blend = Array.from({length: k}, (_, i) => slerpScalar(a[a.length-k+i], b[i], (i+1)/(k+1)));
+  }
   return [...a.slice(0, a.length-k), ...blend, ...b.slice(k)];
 }
 
-export function applyLatentGrade(latents, contrast = 1, warmth = 0) {
+export function applyLatentGrade(latents, contrast = 1, warmth = 0, wasm = null) {
   if (!latents.length || (Math.abs(contrast-1) < 1e-4 && Math.abs(warmth) < 1e-4)) return latents;
-  const plane = latents[0].length/16, n = plane*latents.length;
+  const size = latents[0].length;
+  const plane = size / 16;
+  const n = plane * latents.length;
+
+  if (wasm && typeof wasm._nmr_latent_channel_stats_f32 === 'function' &&
+      typeof wasm._nmr_latent_affine_f32 === 'function') {
+    let pChunk = 0, pSum = 0, pSs = 0, pScale = 0, pBias = 0;
+    try {
+      pChunk = wasm._malloc(size * 4);
+      pSum = wasm._malloc(16 * 8);
+      pSs = wasm._malloc(16 * 8);
+      pScale = wasm._malloc(16 * 4);
+      pBias = wasm._malloc(16 * 4);
+      if (!pChunk || !pSum || !pSs || !pScale || !pBias) throw Error('Insufficient memory for grade');
+      wasm.HEAPF64.fill(0, pSum >>> 3, (pSum >>> 3) + 16);
+      wasm.HEAPF64.fill(0, pSs >>> 3, (pSs >>> 3) + 16);
+      for (const z of latents) {
+        wasm.HEAPF32.set(z, pChunk >>> 2);
+        check(wasm._nmr_latent_channel_stats_f32(pChunk, 16, plane, pSum, pSs), 'grade stats');
+      }
+      const sumOff = pSum >>> 3, ssOff = pSs >>> 3;
+      const scOff = pScale >>> 2, biOff = pBias >>> 2;
+      for (let c = 0; c < 16; c++) {
+        const mean = wasm.HEAPF64[sumOff + c] / n;
+        const std = Math.sqrt(Math.max(1e-6, wasm.HEAPF64[ssOff + c] / n - mean * mean));
+        const offset = warmth * (c < 4 ? 0.20 : c < 8 ? -0.12 : 0) * std;
+        wasm.HEAPF32[scOff + c] = contrast;
+        wasm.HEAPF32[biOff + c] = mean * (1 - contrast) + offset;
+      }
+      const out = new Array(latents.length);
+      const start = pChunk >>> 2;
+      for (let t = 0; t < latents.length; t++) {
+        wasm.HEAPF32.set(latents[t], start);
+        check(wasm._nmr_latent_affine_f32(pChunk, pChunk, 16, plane, pScale, pBias), 'grade affine');
+        out[t] = wasm.HEAPF32.slice(start, start + size);
+      }
+      return out;
+    } finally {
+      if (pBias) wasm._free(pBias);
+      if (pScale) wasm._free(pScale);
+      if (pSs) wasm._free(pSs);
+      if (pSum) wasm._free(pSum);
+      if (pChunk) wasm._free(pChunk);
+    }
+  }
+
   const out = latents.map(z => new Float32Array(z.length));
   for (let c = 0; c < 16; c++) {
     const start = c*plane, end = start+plane;

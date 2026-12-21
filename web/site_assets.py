@@ -13,6 +13,7 @@ import cv2
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from export_lighttae_onnx import MODEL, WEIGHTS, session, decode_step, initial_state
+from export_lighttae_int8 import OUTPUT as INT8_MODEL
 from nmr_live import iter_nmrl_chunks, unpack_nmrl_header
 
 _DOWNLOAD_TIMEOUT_S = 60
@@ -61,4 +62,14 @@ if __name__ == '__main__':
     (demos/'manifest.json').write_text(json.dumps(gallery, indent=2)+'\n')
     digest = _sha256_file(MODEL)
     url = os.environ.get('MODEL_URL') or f"./{MODEL.name}?v={digest[:16]}"
-    (demos.parent/'config.js').write_text(f'export const MODEL_URL = {json.dumps(url)};\n')
+    native_digest = _sha256_file(INT8_MODEL)
+    native_url = os.environ.get('NATIVE_MODEL_URL') or f"./{INT8_MODEL.name}?v={native_digest[:16]}"
+    (demos.parent/'config.js').write_text(
+        f'export const MODEL_URL = {json.dumps(url)};\n'
+        f'export const NATIVE_MODEL_URL = {json.dumps(native_url)};\n'
+    )
+    index_path = demos.parent/'index.html'
+    if index_path.exists():
+        html = index_path.read_text(encoding='utf-8')
+        html = html.replace('./lighttae_v2_int8.bin', native_url)
+        index_path.write_text(html, encoding='utf-8')

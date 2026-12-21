@@ -845,3 +845,224 @@ NMR_API const float *nmr_decoder_get_klt_inv_w(const nmr_decoder_t *dec) {
 NMR_API const float *nmr_decoder_get_z_hat_prev(const nmr_decoder_t *dec) {
     return (dec && dec->has_prev) ? dec->z_hat_prev : NULL;
 }
+
+/* =========================================================================
+ * SIMD128-accelerated latent transforms (SLERP & per-channel affine grade)
+ * ========================================================================= */
+
+static inline void nmr_slerp_weights_scalar(
+    float aa,
+    float bb,
+    float ab,
+    float t,
+    float *out_u,
+    float *out_v
+) {
+    float u = 1.0f - t;
+    float v = t;
+    float na = sqrtf(aa);
+    float nb = sqrtf(bb);
+    if (na > 1e-6f && nb > 1e-6f) {
+        float dot = ab / (na * nb);
+        if (dot > 1.0f) dot = 1.0f;
+        else if (dot < -1.0f) dot = -1.0f;
+        float angle = acosf(dot);
+        float s = sinf(angle);
+        if (s > 1e-4f) {
+            float norm = (u * na + v * nb) / s;
+            u = (norm * sinf(u * angle)) / na;
+            v = (norm * sinf(v * angle)) / nb;
+        }
+    }
+    *out_u = u;
+    *out_v = v;
+}
+
+NMR_API int32_t nmr_slerp_f32(
+    const float *a,
+    const float *b,
+    int32_t channels,
+    int32_t plane,
+    float t,
+    float *out
+) {
+    if (!a || !b || !out || channels <= 0 || plane <= 0) {
+        return -1;
+    }
+    const size_t c_sz = (size_t)channels;
+    const size_t p_sz = (size_t)plane;
+    size_t p = 0;
+
+#if defined(__wasm_simd128__)
+    const int is_mid = (fabsf(t - 0.5f) < 1e-7f);
+    const v128_t v_half = wasm_f32x4_splat(0.5f);
+    const v128_t v_one = wasm_f32x4_splat(1.0f);
+    const v128_t v_neg_one = wasm_f32x4_splat(-1.0f);
+    const v128_t v_two = wasm_f32x4_splat(2.0f);
+    const v128_t v_eps_norm = wasm_f32x4_splat(1e-6f);
+    const v128_t v_eps_sin2 = wasm_f32x4_splat(1e-8f);
+    const v128_t v_safe = wasm_f32x4_splat(1.0f);
+
+    for (; p + 4u <= p_sz; p += 4u) {
+        v128_t v_aa = wasm_f32x4_splat(0.0f);
+        v128_t v_bb = wasm_f32x4_splat(0.0f);
+        v128_t v_ab = wasm_f32x4_splat(0.0f);
+        for (size_t c = 0; c < c_sz; ++c) {
+            const size_t off = c * p_sz + p;
+            v128_t va = wasm_v128_load(a + off);
+            v128_t vb = wasm_v128_load(b + off);
+            v_aa = MC_WASM_FMA(v_aa, va, va);
+            v_bb = MC_WASM_FMA(v_bb, vb, vb);
+            v_ab = MC_WASM_FMA(v_ab, va, vb);
+        }
+
+        v128_t vu, vv;
+        if (is_mid) {
+            /* Exact algebraic identity for t = 0.5:
+             * sin(theta/2) / sin(theta) = 1 / (2 * cos(theta/2)) = 1 / sqrt(2 * (1 + dot))
+             */
+            v128_t na = wasm_f32x4_sqrt(v_aa);
+            v128_t nb = wasm_f32x4_sqrt(v_bb);
+            v128_t ok_n = wasm_v128_and(
+                wasm_f32x4_gt(na, v_eps_norm),
+                wasm_f32x4_gt(nb, v_eps_norm)
+            );
+            v128_t safe_na = wasm_v128_bitselect(na, v_safe, ok_n);
+            v128_t safe_nb = wasm_v128_bitselect(nb, v_safe, ok_n);
+            v128_t dot = wasm_f32x4_div(v_ab, wasm_f32x4_mul(safe_na, safe_nb));
+            dot = wasm_f32x4_pmin(v_one, wasm_f32x4_pmax(v_neg_one, dot));
+            v128_t sin2 = wasm_f32x4_sub(v_one, wasm_f32x4_mul(dot, dot));
+            v128_t valid = wasm_v128_and(ok_n, wasm_f32x4_gt(sin2, v_eps_sin2));
+            v128_t denom_arg = wasm_f32x4_mul(v_two, wasm_f32x4_add(v_one, dot));
+            v128_t safe_denom = wasm_f32x4_sqrt(wasm_v128_bitselect(denom_arg, v_safe, valid));
+            v128_t coeff = wasm_f32x4_div(
+                wasm_f32x4_mul(v_half, wasm_f32x4_add(safe_na, safe_nb)),
+                safe_denom
+            );
+            vu = wasm_v128_bitselect(wasm_f32x4_div(coeff, safe_na), v_half, valid);
+            vv = wasm_v128_bitselect(wasm_f32x4_div(coeff, safe_nb), v_half, valid);
+        } else {
+            float aa4[4], bb4[4], ab4[4], u4[4], v4[4];
+            wasm_v128_store(aa4, v_aa);
+            wasm_v128_store(bb4, v_bb);
+            wasm_v128_store(ab4, v_ab);
+            for (int k = 0; k < 4; ++k) {
+                nmr_slerp_weights_scalar(aa4[k], bb4[k], ab4[k], t, &u4[k], &v4[k]);
+            }
+            vu = wasm_v128_load(u4);
+            vv = wasm_v128_load(v4);
+        }
+
+        for (size_t c = 0; c < c_sz; ++c) {
+            const size_t off = c * p_sz + p;
+            v128_t va = wasm_v128_load(a + off);
+            v128_t vb = wasm_v128_load(b + off);
+            v128_t res = MC_WASM_FMA(wasm_f32x4_mul(vu, va), vv, vb);
+            wasm_v128_store(out + off, res);
+        }
+    }
+#endif
+
+    for (; p < p_sz; ++p) {
+        float aa = 0.0f;
+        float bb = 0.0f;
+        float ab = 0.0f;
+        for (size_t c = 0; c < c_sz; ++c) {
+            const size_t off = c * p_sz + p;
+            const float av = a[off];
+            const float bv = b[off];
+            aa += av * av;
+            bb += bv * bv;
+            ab += av * bv;
+        }
+        float u = 0.0f;
+        float v = 0.0f;
+        nmr_slerp_weights_scalar(aa, bb, ab, t, &u, &v);
+        for (size_t c = 0; c < c_sz; ++c) {
+            const size_t off = c * p_sz + p;
+            out[off] = u * a[off] + v * b[off];
+        }
+    }
+    return 0;
+}
+
+NMR_API int32_t nmr_latent_channel_stats_f32(
+    const float *chunk,
+    int32_t channels,
+    int32_t plane,
+    double *sum_io,
+    double *ss_io
+) {
+    if (!chunk || !sum_io || !ss_io || channels <= 0 || plane <= 0) {
+        return -1;
+    }
+    const size_t c_sz = (size_t)channels;
+    const size_t p_sz = (size_t)plane;
+    for (size_t c = 0; c < c_sz; ++c) {
+        const float *row = chunk + c * p_sz;
+        double sum = 0.0;
+        double ss = 0.0;
+        size_t i = 0;
+#if defined(__wasm_simd128__)
+        /* Accumulate in 256-float blocks to preserve float64 statistical accuracy. */
+        while (i + 4u <= p_sz) {
+            size_t block_end = i + 256u;
+            if (block_end > p_sz) block_end = p_sz;
+            v128_t v_sum = wasm_f32x4_splat(0.0f);
+            v128_t v_ss = wasm_f32x4_splat(0.0f);
+            for (; i + 4u <= block_end; i += 4u) {
+                v128_t v = wasm_v128_load(row + i);
+                v_sum = wasm_f32x4_add(v_sum, v);
+                v_ss = MC_WASM_FMA(v_ss, v, v);
+            }
+            float s4[4], ss4[4];
+            wasm_v128_store(s4, v_sum);
+            wasm_v128_store(ss4, v_ss);
+            sum += (double)s4[0] + (double)s4[1] + (double)s4[2] + (double)s4[3];
+            ss += (double)ss4[0] + (double)ss4[1] + (double)ss4[2] + (double)ss4[3];
+        }
+#endif
+        for (; i < p_sz; ++i) {
+            const double v = (double)row[i];
+            sum += v;
+            ss += v * v;
+        }
+        sum_io[c] += sum;
+        ss_io[c] += ss;
+    }
+    return 0;
+}
+
+NMR_API int32_t nmr_latent_affine_f32(
+    const float *src,
+    float *dst,
+    int32_t channels,
+    int32_t plane,
+    const float *scale,
+    const float *bias
+) {
+    if (!src || !dst || !scale || !bias || channels <= 0 || plane <= 0) {
+        return -1;
+    }
+    const size_t c_sz = (size_t)channels;
+    const size_t p_sz = (size_t)plane;
+    for (size_t c = 0; c < c_sz; ++c) {
+        const float *in_row = src + c * p_sz;
+        float *out_row = dst + c * p_sz;
+        const float sc = scale[c];
+        const float bi = bias[c];
+        size_t i = 0;
+#if defined(__wasm_simd128__)
+        const v128_t v_sc = wasm_f32x4_splat(sc);
+        const v128_t v_bi = wasm_f32x4_splat(bi);
+        for (; i + 4u <= p_sz; i += 4u) {
+            v128_t v = wasm_v128_load(in_row + i);
+            wasm_v128_store(out_row + i, MC_WASM_FMA(v_bi, v, v_sc));
+        }
+#endif
+        for (; i < p_sz; ++i) {
+            out_row[i] = in_row[i] * sc + bi;
+        }
+    }
+    return 0;
+}

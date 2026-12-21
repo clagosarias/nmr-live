@@ -1,4 +1,4 @@
-import {MODEL_URL} from '../config.js';
+import {MODEL_URL, NATIVE_MODEL_URL} from '../config.js';
 import {display} from './display.js';
 import {benchmarks} from './benchmarks.js';
 
@@ -11,12 +11,16 @@ const kb = bytes => (bytes/1024).toFixed(1)+' KB';
 const clock = seconds => Math.floor(seconds/60)+':'+String(Math.floor(seconds%60)).padStart(2,'0');
 const now = () => performance.now();
 const demoUrl = name => new URL('./demos/'+name, document.baseURI).href;
+const defaultPhoneMode = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
+  (typeof navigator.deviceMemory === 'number' && navigator.deviceMemory <= 4);
+let phoneMode = defaultPhoneMode;
 const stage = $('#stage'), poster = $('#poster');
 const canvas = $('canvas');
 let screen = null;
 const worker = new Worker(new URL('./decoder.js', import.meta.url), {type:'module'});
 const demos = new Map(), frames = new Map();
-let active, ready = false, busy = false, next = 0, id = 0, request = 0;
+let active, ready = false, gpuActive = false, inFlight = 0, next = 0, decoded = 0, id = 0, request = 0;
 let streamId = 0, preparedStreamId = 0, availableChunks = 0, totalChunks = 0;
 let playing = true, slow = false, hd = false, position = 0, total = 0;
 let started, shown = -1, lastDraw, fpsSince, displayed, capacity = 16, failure, prebuffered = false;
@@ -26,11 +30,18 @@ let pendingRequest = null;
 function hasFrame(frame) {
   return frames.has(frame);
 }
+function recycleFrameBuffers(list) {
+  if (!phoneMode || !list.length) return;
+  const bufs = list.map(f => f.buffer).filter(b => b && b.byteLength > 0);
+  if (bufs.length) worker.postMessage({type: 'recycle', buffers: bufs}, bufs);
+}
 function clearFrames() {
+  if (phoneMode && frames.size) recycleFrameBuffers([...frames.values()]);
   frames.clear();
 }
 function computeCapacity(w, h) {
-  return Math.max(12, Math.floor(192*1024*1024/(w*h*4)));
+  const budget = (phoneMode ? 16 : 192) * 1024 * 1024;
+  return Math.max(phoneMode ? 8 : 12, Math.floor(budget/(w*h*4)));
 }
 function ensureScreen() {
   if (!screen) {
@@ -115,15 +126,20 @@ function draw() {
   timeline();
 }
 
-// Requests are pull-based. A stale completion can free the worker but can
-// never overwrite a new clip or reuse another stream's causal state.
+// Requests are pull-based with 2-deep ping-pong pipelining on WebGPU so step k+1
+// executes on the GPU while step k's async staging readback resolves. A stale
+// completion frees its slot and can never overwrite a new clip or causal state.
 function pump() {
-  if (failure || !active || preparedStreamId !== streamId || !ready || busy || next >= availableChunks) return;
-  const firstFrame = next === 0 ? 0 : next*4-3;
-  if (firstFrame > position + (playing ? Math.min(32, capacity-5) : 0)) return;
-  busy = true;
-  worker.postMessage({type:'step', id, streamId, index:next, h:active.height/8, w:active.width/8});
-  if (shown < 0 || !hasFrame(position)) updateProgress();
+  const maxInFlight = (gpuActive && !phoneMode) ? 2 : 1;
+  while (!failure && active && preparedStreamId === streamId && ready &&
+         inFlight < maxInFlight && next < availableChunks) {
+    const firstFrame = next === 0 ? 0 : next*4-3;
+    if (firstFrame > position + (playing ? Math.min(phoneMode ? 8 : 32, Math.max(4, capacity-4)) : 0)) break;
+    const chunkIndex = next++;
+    inFlight++;
+    worker.postMessage({type:'step', id, streamId, index:chunkIndex, h:active.height/8, w:active.width/8});
+  }
+  if (inFlight > 0 && (shown < 0 || !hasFrame(position))) updateProgress();
 }
 worker.onerror = event => {
   status('');
@@ -131,7 +147,12 @@ worker.onerror = event => {
 };
 worker.onmessage = ({data}) => {
   if (data.type === 'loading' || data.type === 'ready') {
-    text('#engine', data.gpu ? 'WASM · WebGPU' : 'WASM · CPU Fallback');
+    gpuActive = !!data.gpu;
+    const label = data.gpu
+      ? (data.native ? (phoneMode ? 'WASM · WebGPU INT8 · Phone' : 'WASM · WebGPU INT8') : 'WASM · WebGPU (ORT)')
+      : 'WASM · CPU Fallback';
+    text('#engine', label);
+    $('#engine').title = data.detail || '';
     ready = data.type === 'ready';
     if (ready) {
       ensureScreen();
@@ -145,20 +166,23 @@ worker.onmessage = ({data}) => {
     handleWorkerRequest(data);
     return;
   }
-  busy = false;
-  if (data.type === 'stale') {
-    pump();
-    return;
-  }
   if (data.type === 'reset') {
     ready = false;
+    gpuActive = false;
+    inFlight = 0;
     id++;
     next = 0;
+    decoded = 0;
     clearFrames();
     shown = -1;
     prebuffered = false;
     ensureScreen();
     status('Restarting on CPU');
+    return;
+  }
+  if (inFlight > 0) inFlight--;
+  if (data.type === 'stale') {
+    pump();
     return;
   }
   if (data.id != null && id !== data.id) return pump();
@@ -170,22 +194,40 @@ worker.onmessage = ({data}) => {
     return;
   }
   if (data.frames) {
-    const start = next === 0 ? 0 : next*4-3;
+    const idx = data.index;
+    const start = idx === 0 ? 0 : idx*4-3;
+    const evicted = [];
     data.frames.forEach((frame, i) => {
       if (start+i < total) frames.set(start+i, frame);
+      else evicted.push(frame);
     });
-    while (frames.size > capacity) frames.delete(frames.keys().next().value);
+    while (frames.size > capacity) {
+      const oldestKey = frames.keys().next().value;
+      const oldest = frames.get(oldestKey);
+      frames.delete(oldestKey);
+      if (oldest) evicted.push(oldest);
+    }
+    if (evicted.length) recycleFrameBuffers(evicted);
+    if (idx + 1 > decoded) decoded = idx + 1;
   }
-  next++;
   $('#fps').title = 'Last synthesis step · '+data.ms.toFixed(1)+' ms';
   if (shown !== position) draw();
   pump();
 };
-worker.postMessage({type:'init', url:new URL(MODEL_URL, document.baseURI).href});
+worker.postMessage({
+  type: 'init',
+  url: new URL(MODEL_URL, document.baseURI).href,
+  nativeUrl: NATIVE_MODEL_URL ? new URL(NATIVE_MODEL_URL, document.baseURI).href : null,
+  phoneMode,
+});
+window.addEventListener('pagehide', () => {
+  clearFrames();
+  worker.postMessage({type: 'shutdown'});
+});
 
 function updateProgress() {
   const chunks = totalChunks || (slow ? 2*active.chunks-1 : active.chunks);
-  const message = next >= availableChunks ? 'Receiving stream' : 'Synthesizing · chunk '+(next+1)+' / '+chunks;
+  const message = decoded >= availableChunks ? 'Receiving stream' : 'Synthesizing · chunk '+(decoded+1)+' / '+chunks;
   if ($('#status').hidden || $('#status').textContent !== message) status(message);
 }
 function animate(time) {
@@ -197,7 +239,7 @@ function animate(time) {
       setPlaying(false);
       return;
     } else if (hasFrame(position+1)) {
-      if (!prebuffered && position === 0 && next < Math.min(3, totalChunks || availableChunks)) {
+      if (!prebuffered && position === 0 && decoded < Math.min(3, totalChunks || availableChunks)) {
         pump();
       } else {
         if (!prebuffered) {
@@ -232,12 +274,23 @@ function animate(time) {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     stopAnimate();
-  } else if (shouldAnimate()) {
-    fpsSince = lastDraw = now();
-    displayed = 0;
-    scheduleAnimate();
+  } else {
+    if (screen && shown === position && !canvas.hidden) screen.redraw(hd);
+    if (shouldAnimate()) {
+      fpsSince = lastDraw = now();
+      displayed = 0;
+      scheduleAnimate();
+    }
   }
 });
+document.addEventListener('fullscreenchange', () => {
+  if (screen && shown === position && !canvas.hidden) screen.redraw(hd);
+});
+if (typeof ResizeObserver !== 'undefined') {
+  new ResizeObserver(() => {
+    if (screen && shown === position && !canvas.hidden) screen.redraw(hd);
+  }).observe(canvas);
+}
 
 function seek(n) {
   if (!active || preparedStreamId !== streamId) return;
@@ -247,10 +300,11 @@ function seek(n) {
     prebuffered = true;
     draw();
   } else {
-    if (position < next*4-3) {
+    if (position < decoded*4-3) {
       // The requested frame has left the bounded cache. Rebuild from state zero.
       id++;
       next = 0;
+      decoded = 0;
       clearFrames();
       shown = -1;
       prebuffered = false;
@@ -262,7 +316,7 @@ function seek(n) {
 }
 function startPlayback(start, available, expected) {
   id++;
-  next = position = 0;
+  next = decoded = position = 0;
   started = start;
   clearFrames();
   shown = -1;
@@ -502,6 +556,29 @@ $('#hd').onclick = () => {
   updateResolution();
   draw();
 };
+if ($('#phone')) {
+  pressed('#phone', phoneMode);
+  $('#phone').onclick = () => {
+    phoneMode = !phoneMode;
+    pressed('#phone', phoneMode);
+    if (phoneMode && hd) {
+      hd = false;
+      pressed('#hd', false);
+      updateResolution();
+    }
+    ready = false;
+    inFlight = 0;
+    id++;
+    next = 0;
+    decoded = 0;
+    clearFrames();
+    shown = -1;
+    prebuffered = false;
+    if (active) capacity = computeCapacity(active.width, active.height);
+    status(phoneMode ? 'Switching to Phone mode' : 'Switching to Desktop mode');
+    worker.postMessage({type: 'setPhoneMode', phoneMode});
+  };
+}
 function showLook(open) {
   $('#grade').hidden = !open;
   $('#look').setAttribute('aria-expanded', open);

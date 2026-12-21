@@ -6,6 +6,7 @@
   <title>NMR Live · Neural Video Studio</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='none' stroke='%2338bdf8' stroke-width='4' d='M4 26V6l12 12L28 6v20'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="./styles.css">
+  <link rel="preload" as="fetch" href="./lighttae_v2_int8.bin" crossorigin>
   <script src="./src/benchmarks_core.js"></script>
   <script type="module" src="./src/studio.js"></script>
 </head>
@@ -51,6 +52,7 @@
           <button id="slow" aria-pressed="false"><i data-icon="gauge"></i>2× Slow-Mo</button>
           <button id="look" aria-expanded="false"><i data-icon="sliders-horizontal"></i>Look<i data-icon="chevron-down"></i></button>
           <button id="hd" aria-pressed="false"><i data-icon="scan"></i>HD 2×<span> · Fast CAS</span></button>
+          <button id="phone" aria-pressed="false" title="Chunked WebGPU submissions &amp; low-RAM mode for mobile Safari"><i data-icon="smartphone"></i>Phone</button>
           <span class="zero">+0 B</span>
           <div id="grade" class="panel" hidden>
             <label for="contrast">Contrast <output id="cv"></output></label>
@@ -129,7 +131,7 @@
   <p><b>1 · Unpack</b> WebAssembly runs the C99 NMR2 codec and accounts for every byte in the file.</p>
   <p><b>2 · Edit</b> Slow-mo and Scene Morph interpolate the features. Look adjusts their contrast and warmth. These edits add zero bytes to the stream.</p>
   <p><b>3 · Synthesize</b> LightTAE v2 turns those features into pixels on your GPU with WebGPU. Without compatible hardware, single-threaded WebAssembly runs the decoder on your CPU and may take seconds per chunk.</p>
-  <p>The 19.7 MB model and runtime download separately. Local clips stay in your browser.</p>
+  <p>The 10.3 MB INT8 neural weights download separately for WebGPU (with automatic ONNX Runtime CPU fallback). Local clips stay in your browser.</p>
   <a href="./NOTICE.txt" target="_blank">Licenses and attribution <i data-icon="arrow-up-right"></i></a>
 </dialog>
 <div id="drop" hidden>Drop .nmrl to play</div>
