@@ -9,11 +9,13 @@ import {readStream, slerpInterpolate2x, applyLatentGrade, morphLatentStreams} fr
 import {LightTaeWebGpuEngine} from './lighttae_webgpu.js';
 
 const DESKTOP_LATENT_BYTES = 192 * 1024 * 1024;
-const MOBILE_LATENT_BYTES = 32 * 1024 * 1024;
+const PHONE_LATENT_BYTES = 16 * 1024 * 1024;
 let maxLatentBytes = DESKTOP_LATENT_BYTES;
-let lowMemoryMode = false;
+let phoneMode = false;
 let nativeModelUrl = null;
 let nativeRetryCount = 0;
+const recyclePool = [];
+const MAX_RECYCLE_BUFFERS = 8;
 const names = Array.from({length: 9}, (_, i) => 'mem_' + i);
 
 const BUF_USAGE = typeof GPUBufferUsage !== 'undefined'
@@ -497,10 +499,13 @@ function clearZeroStatePool() {
   zeroStatePool = {h: 0, w: 0, buffers: []};
 }
 
-function clearNativeResources() {
+function clearNativeResources(destroyDevice = false) {
   if (nativeEngine) {
     nativeEngine.destroy();
     nativeEngine = null;
+  }
+  if (destroyDevice && nativeDevice) {
+    try { nativeDevice.destroy(); } catch {}
   }
   nativeDevice = null;
   nativeMode = false;
@@ -653,9 +658,9 @@ async function recoverFromGpuLoss() {
   clearGpuResources();
   postMessage({type: 'reset'});
   try {
-    // On mobile/iOS, avoid jumping straight into the ~1.2 GiB ORT CPU fallback
+    // In Phone Mode (iOS/mobile), avoid jumping straight into the ~1.2 GiB ORT CPU fallback
     // on a transient WebKit GPUProcess reset — try re-acquiring native WebGPU once.
-    if (lowMemoryMode && wasNative && nativeModelUrl && nativeRetryCount < 1) {
+    if (phoneMode && wasNative && nativeModelUrl && nativeRetryCount < 1) {
       nativeRetryCount++;
       try {
         const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
@@ -683,7 +688,7 @@ async function startNativeWebGpu(adapter, nativeUrl) {
     fetchCached(nativeUrl, 'nmr-lighttae-v2-int8'),
     adapter.requestDevice({requiredFeatures: ['shader-f16']}),
   ]);
-  const engine = await LightTaeWebGpuEngine.create(device, bundle, {lowMemory: lowMemoryMode});
+  const engine = await LightTaeWebGpuEngine.create(device, bundle, {phoneMode});
 
   nativeDevice = device;
   nativeEngine = engine;
@@ -694,7 +699,7 @@ async function startNativeWebGpu(adapter, nativeUrl) {
     if (!gpu || nativeDevice !== device || info?.reason === 'destroyed') return;
     recoverFromGpuLoss();
   });
-  postMessage({type: 'ready', gpu: true, native: true, lowMemory: lowMemoryMode});
+  postMessage({type: 'ready', gpu: true, native: true, phoneMode});
 }
 
 async function startOrtSession(useGPU, detail = '') {
@@ -717,7 +722,7 @@ async function startOrtSession(useGPU, detail = '') {
       rgb: 'gpu-buffer',
       ...Object.fromEntries(names.map(n => ['new_' + n, 'gpu-buffer'])),
     };
-  } else if (lowMemoryMode) {
+  } else if (phoneMode) {
     options.enableMemPattern = false;
     options.enableCpuMemArena = false;
   }
@@ -731,21 +736,21 @@ async function startOrtSession(useGPU, detail = '') {
       recoverFromGpuLoss();
     });
   }
-  postMessage({type: 'ready', gpu, native: false, lowMemory: lowMemoryMode, detail});
+  postMessage({type: 'ready', gpu, native: false, phoneMode, detail});
 }
 
-async function init({url, nativeUrl, lowMemory = false}) {
+async function init({url, nativeUrl, phoneMode: phone = false, lowMemory = false}) {
   onnxUrl = url;
   nativeModelUrl = nativeUrl || null;
-  lowMemoryMode = !!lowMemory;
-  maxLatentBytes = lowMemoryMode ? MOBILE_LATENT_BYTES : DESKTOP_LATENT_BYTES;
+  phoneMode = !!(phone || lowMemory);
+  maxLatentBytes = phoneMode ? PHONE_LATENT_BYTES : DESKTOP_LATENT_BYTES;
   nativeRetryCount = 0;
 
   // Warm up codec WASM in background without blocking GPU init.
   getWasm().catch(() => {});
   const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
   const supported = !!adapter?.features.has('shader-f16');
-  postMessage({type: 'loading', gpu: supported, native: supported && !!nativeUrl, lowMemory: lowMemoryMode});
+  postMessage({type: 'loading', gpu: supported, native: supported && !!nativeUrl, phoneMode});
 
   let fallbackDetail = '';
   if (supported && nativeUrl) {
@@ -832,11 +837,11 @@ async function step({id, streamId, index, h, w, z}) {
   }
   const start = performance.now();
 
-  // Primary path: Bespoke native WebGPU LightTAE v2 engine (2-deep ping-pong pipelined)
+  // Primary path: Bespoke native WebGPU LightTAE v2 engine
   if (nativeMode && nativeEngine) {
-    const frames = await nativeEngine.submitStep(latent, h, w, index);
+    const frames = await nativeEngine.submitStep(latent, h, w, index, recyclePool);
     postMessage(
-      {type: 'frames', id, index, frames, gpu: true, native: true, ms: performance.now() - start},
+      {type: 'frames', id, index, frames, gpu: true, native: true, phoneMode, ms: performance.now() - start},
       frames.map(a => a.buffer),
     );
     return;
@@ -894,6 +899,39 @@ self.onmessage = async ({data}) => {
         activeReqId = data.reqId;
         activeAbort?.abort();
       }
+    } else if (data.type === 'recycle') {
+      if (Array.isArray(data.buffers)) {
+        for (const buf of data.buffers) {
+          if (buf && buf.byteLength > 0 && recyclePool.length < MAX_RECYCLE_BUFFERS) {
+            recyclePool.push(buf);
+          }
+        }
+      }
+    } else if (data.type === 'setPhoneMode') {
+      const nextMode = !!data.phoneMode;
+      if (nextMode !== phoneMode) {
+        phoneMode = nextMode;
+        maxLatentBytes = phoneMode ? PHONE_LATENT_BYTES : DESKTOP_LATENT_BYTES;
+        evictCache(0);
+        if (nativeMode && nativeDevice && nativeModelUrl) {
+          // Re-instantiate native engine cleanly with the new execution mode
+          const prevDevice = nativeDevice;
+          clearNativeResources(false);
+          const bundle = await fetchCached(nativeModelUrl, 'nmr-lighttae-v2-int8');
+          nativeEngine = await LightTaeWebGpuEngine.create(prevDevice, bundle, {phoneMode});
+          nativeDevice = prevDevice;
+          nativeMode = true;
+          postMessage({type: 'ready', gpu: true, native: true, phoneMode});
+        } else {
+          postMessage({type: 'ready', gpu, native: nativeMode, phoneMode});
+        }
+      }
+    } else if (data.type === 'shutdown') {
+      recyclePool.length = 0;
+      clearNativeResources(true);
+      clearGpuResources();
+      if (session) await session.release().catch(() => {});
+      session = null;
     } else if (data.type === 'simulateDeviceLoss') {
       if (gpu) await recoverFromGpuLoss();
     } else {

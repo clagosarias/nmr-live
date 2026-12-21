@@ -13,7 +13,7 @@ trap 'rm -r "$out"' EXIT
 mkdir "$out"/{src,demos,ort}
 cp web/{index.html,styles.css,NOTICE.txt} web/build/{nmr_wasm.js,nmr_wasm.wasm,lighttae_v2_fp16.onnx,lighttae_v2_int8.bin} "$out/"
 mkdir "$out/icons"
-cp web/node_modules/lucide-static/icons/{arrow-up-right,blend,chart-no-axes-combined,check,chevron-down,circle-help,expand,folder-open,gauge,layers,monitor,pause,play,rotate-ccw,scan,sliders-horizontal,x}.svg "$out/icons/"
+cp web/node_modules/lucide-static/icons/{arrow-up-right,blend,chart-no-axes-combined,check,chevron-down,circle-help,expand,folder-open,gauge,layers,monitor,pause,play,rotate-ccw,scan,sliders-horizontal,smartphone,x}.svg "$out/icons/"
 cp web/node_modules/lucide-static/LICENSE "$out/icons/LICENSE.txt"
 curl -fsSL --retry 3 https://www.apache.org/licenses/LICENSE-2.0.txt -o "$out/LICENSE.txt"
 cp web/src/*.js "$out/src/"

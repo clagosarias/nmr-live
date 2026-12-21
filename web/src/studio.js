@@ -11,10 +11,10 @@ const kb = bytes => (bytes/1024).toFixed(1)+' KB';
 const clock = seconds => Math.floor(seconds/60)+':'+String(Math.floor(seconds%60)).padStart(2,'0');
 const now = () => performance.now();
 const demoUrl = name => new URL('./demos/'+name, document.baseURI).href;
-const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
+const defaultPhoneMode = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
   (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
   (typeof navigator.deviceMemory === 'number' && navigator.deviceMemory <= 4);
-const FRAME_CACHE_BYTES = (isMobile ? 32 : 192) * 1024 * 1024;
+let phoneMode = defaultPhoneMode;
 const stage = $('#stage'), poster = $('#poster');
 const canvas = $('canvas');
 let screen = null;
@@ -30,11 +30,18 @@ let pendingRequest = null;
 function hasFrame(frame) {
   return frames.has(frame);
 }
+function recycleFrameBuffers(list) {
+  if (!phoneMode || !list.length) return;
+  const bufs = list.map(f => f.buffer).filter(b => b && b.byteLength > 0);
+  if (bufs.length) worker.postMessage({type: 'recycle', buffers: bufs}, bufs);
+}
 function clearFrames() {
+  if (phoneMode && frames.size) recycleFrameBuffers([...frames.values()]);
   frames.clear();
 }
 function computeCapacity(w, h) {
-  return Math.max(12, Math.floor(FRAME_CACHE_BYTES/(w*h*4)));
+  const budget = (phoneMode ? 16 : 192) * 1024 * 1024;
+  return Math.max(phoneMode ? 8 : 12, Math.floor(budget/(w*h*4)));
 }
 function ensureScreen() {
   if (!screen) {
@@ -123,11 +130,11 @@ function draw() {
 // executes on the GPU while step k's async staging readback resolves. A stale
 // completion frees its slot and can never overwrite a new clip or causal state.
 function pump() {
-  const maxInFlight = (gpuActive && !isMobile) ? 2 : 1;
+  const maxInFlight = (gpuActive && !phoneMode) ? 2 : 1;
   while (!failure && active && preparedStreamId === streamId && ready &&
          inFlight < maxInFlight && next < availableChunks) {
     const firstFrame = next === 0 ? 0 : next*4-3;
-    if (firstFrame > position + (playing ? Math.min(isMobile ? 12 : 32, capacity-5) : 0)) break;
+    if (firstFrame > position + (playing ? Math.min(phoneMode ? 8 : 32, Math.max(4, capacity-4)) : 0)) break;
     const chunkIndex = next++;
     inFlight++;
     worker.postMessage({type:'step', id, streamId, index:chunkIndex, h:active.height/8, w:active.width/8});
@@ -141,7 +148,10 @@ worker.onerror = event => {
 worker.onmessage = ({data}) => {
   if (data.type === 'loading' || data.type === 'ready') {
     gpuActive = !!data.gpu;
-    text('#engine', data.gpu ? (data.native ? 'WASM · WebGPU INT8' : 'WASM · WebGPU') : 'WASM · CPU Fallback');
+    const label = data.gpu
+      ? (data.native ? (phoneMode ? 'WASM · WebGPU INT8 · Phone' : 'WASM · WebGPU INT8') : 'WASM · WebGPU (ORT)')
+      : 'WASM · CPU Fallback';
+    text('#engine', label);
     $('#engine').title = data.detail || '';
     ready = data.type === 'ready';
     if (ready) {
@@ -186,10 +196,18 @@ worker.onmessage = ({data}) => {
   if (data.frames) {
     const idx = data.index;
     const start = idx === 0 ? 0 : idx*4-3;
+    const evicted = [];
     data.frames.forEach((frame, i) => {
       if (start+i < total) frames.set(start+i, frame);
+      else evicted.push(frame);
     });
-    while (frames.size > capacity) frames.delete(frames.keys().next().value);
+    while (frames.size > capacity) {
+      const oldestKey = frames.keys().next().value;
+      const oldest = frames.get(oldestKey);
+      frames.delete(oldestKey);
+      if (oldest) evicted.push(oldest);
+    }
+    if (evicted.length) recycleFrameBuffers(evicted);
     if (idx + 1 > decoded) decoded = idx + 1;
   }
   $('#fps').title = 'Last synthesis step · '+data.ms.toFixed(1)+' ms';
@@ -200,7 +218,11 @@ worker.postMessage({
   type: 'init',
   url: new URL(MODEL_URL, document.baseURI).href,
   nativeUrl: NATIVE_MODEL_URL ? new URL(NATIVE_MODEL_URL, document.baseURI).href : null,
-  lowMemory: isMobile,
+  phoneMode,
+});
+window.addEventListener('pagehide', () => {
+  clearFrames();
+  worker.postMessage({type: 'shutdown'});
 });
 
 function updateProgress() {
@@ -534,6 +556,29 @@ $('#hd').onclick = () => {
   updateResolution();
   draw();
 };
+if ($('#phone')) {
+  pressed('#phone', phoneMode);
+  $('#phone').onclick = () => {
+    phoneMode = !phoneMode;
+    pressed('#phone', phoneMode);
+    if (phoneMode && hd) {
+      hd = false;
+      pressed('#hd', false);
+      updateResolution();
+    }
+    ready = false;
+    inFlight = 0;
+    id++;
+    next = 0;
+    decoded = 0;
+    clearFrames();
+    shown = -1;
+    prebuffered = false;
+    if (active) capacity = computeCapacity(active.width, active.height);
+    status(phoneMode ? 'Switching to Phone mode' : 'Switching to Desktop mode');
+    worker.postMessage({type: 'setPhoneMode', phoneMode});
+  };
+}
 function showLook(open) {
   $('#grade').hidden = !open;
   $('#look').setAttribute('aria-expanded', open);
