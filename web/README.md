@@ -2,9 +2,10 @@
 
 A completely static, zero-backend browser player for `.nmrl` generative latent streams. Visitors need **no installation, no Python runtime, no API key, and no COOP/COEP headers** — everything runs locally in the browser tab:
 
-- **`61.9 KB` WASM SIMD128 codec:** The native C99 `NMR2` decoder compiles eight C translation units directly to WebAssembly (`~0.79 ms/chunk` warmed, bit-exact wire audit).
-- **`20.6 MB` FP16 neural decoder:** `LightTAE v2` exported to a single self-contained ONNX graph with NHWC causal states, polyphase `2×2` folded upsample+conv layers, and `RGBA` output padding, running in a dedicated module worker on **WebGPU** (with automatic WASM CPU fallback).
-- **Decoupled `HD 2×` upscaling:** Main-thread WebGL2 Catmull-Rom `2×` + FidelityFX CAS renderer (with Canvas 2D fallback) decoupled from the worker's WebGPU compute queue so neural inference never stalls display compositing.
+- **`77.2 KB` (`35.9 KB` gz) WASM SIMD128 codec & latent ops:** The native C99 `NMR2` decoder compiles eight C translation units directly to WebAssembly (`~0.76 ms/chunk` warmed, bit-exact wire audit) and accelerates `2× Slow-Mo` SLERP and latent grading with `wasm_f32x4` SIMD128.
+- **`10.3 MB` (`8.5 MB` gz) native WebGPU `INT8` neural decoder:** A bespoke WebGPU `LightTAE v2` engine ([lighttae_webgpu.js](./src/lighttae_webgpu.js)) with per-channel `INT8` weights (`unpack4x8snorm`), Winograd `F(2×2, 3×3)` `vec4<f16>` FMA convolutions, zero-copy dual-input `MemBlock`s, fused polyphase `2×2` scatter upsampling, row-strip `tail` aliasing, and direct `pack4x8unorm` `RGBA8` output — zero ONNX Runtime WASM download on WebGPU devices (`~130 ms/chunk` / `~30 fps` at `832×480` on Apple M4, `> 49.3 dB` PSNR vs. native MLX), with lazy-loaded ONNX Runtime Web fallback.
+- **Desktop & Phone execution modes:** Desktop keeps a single `GPUCommandEncoder` per chunk, 2-deep ping-pong staging readback, and 192 MiB frame/latent caches for instant looping and scrubbing; **Phone** mode (auto-enabled on mobile/iOS and toggleable in the toolbar) splits each chunk into short command buffers with `onSubmittedWorkDone()` fences, per-frame ephemeral `1.5 MiB` staging readback, zero-alloc frame `ArrayBuffer` recycling, and 16 MiB caches for iOS Safari WebKit stability.
+- **Decoupled `HD 2×` upscaling:** Main-thread WebGL2 Catmull-Rom `2×` + FidelityFX CAS renderer (`preserveDrawingBuffer: false` with zero-upload redraw restore and Canvas 2D fallback) decoupled from the worker's WebGPU compute queue so neural inference never stalls display compositing.
 - **Relative-URL ready:** Works seamlessly on any static host or subpath (including GitHub Pages at `/nmr-live/`).
 
 ---
@@ -29,16 +30,16 @@ web/build_site.sh
 
 Open **http://127.0.0.1:8790/** in Chrome, Edge, or another WebGPU-capable browser. *(Serve over `localhost` or `HTTPS` for WebGPU and CacheStorage; opening `index.html` via `file://` blocks ES module and WASM fetches.)*
 
-`web/build_site.sh` compiles the WASM codec, verifies the pinned `LightTAE v2` checkpoint SHA-256 (downloading only `lighttaew2_1_v2.safetensors` into `.cache/models/lightvae/` if missing), exports `lighttae_v2_fp16.onnx`, installs locked web dependencies, renders the six first-frame poster JPEGs, and stages the complete site into `site/`. Override `PYTHON` if not using `.venv/bin/python`. Both `web/build/` and `site/` are generated and gitignored.
+`web/build_site.sh` compiles the WASM codec, verifies the pinned `LightTAE v2` checkpoint SHA-256 (downloading only `lighttaew2_1_v2.safetensors` into `.cache/models/lightvae/` if missing), exports both `lighttae_v2_int8.bin` (native WebGPU) and `lighttae_v2_fp16.onnx` (lazy ORT fallback), installs locked web dependencies, renders the six first-frame poster JPEGs, and stages the complete site into `site/`. Override `PYTHON` if not using `.venv/bin/python`. Both `web/build/` and `site/` are generated and gitignored.
 
 ---
 
 ## Browser Architecture & Capabilities
 
-- **WebGPU + Automatic Fallback:** The top bar displays the active backend. WebGPU requires an adapter with `shader-f16`; unsupported devices, init errors, or GPU failures fall back cleanly to WASM CPU. A lost GPU device resets the nine causal decoder states and replays from chunk 0.
-- **Portable C99 → WASM SIMD128 Codec:** NMR2 compiles eight C translation units from the native codec (`nmr_pool_tables.c`, `rans_entropy.c`, `rans_streams.c`, `nmr_decoder.c`, `rans_v3.c`, `dct_rdoq.c`, `mc_reconstruct.c`, and `klt_c99.c` with `-DNMR_DECODER_ONLY=1`), running single-threaded with SIMD128 and no pthread pool. Chunks stream into the unpacker as they arrive, and the wire audit drawer accounts for 100% of actual chunk lengths and tags (including both inputs during a morph).
-- **Single-Thread Worker (Zero COOP/COEP):** A dedicated module worker runs [ONNX Runtime Web](https://onnxruntime.ai/docs/tutorials/web/env-flags-and-session-options.html) with `numThreads = 1` and `proxy = false` (its distribution filename includes `threaded` even in single-thread mode), so the site hosts cleanly on GitHub Pages without `SharedArrayBuffer` headers.
-- **Streaming Playback & Frame Cache:** The poster JPEG displays until the first decoded canvas frame paints; TTFF includes cold decoder startup, and hovering the playback readout shows the latest inference step time. Up to 192 MiB of decoded frames are cached for instant looping and scrubbing.
+- **Bespoke Native WebGPU + Lazy Fallback:** The top bar displays the active backend (`WASM · WebGPU INT8`, `WASM · WebGPU INT8 · Phone`, `WASM · WebGPU (ORT)`, or `WASM · CPU Fallback`). Native WebGPU requires an adapter with `shader-f16` and downloads only the `10.3 MB` `INT8` bundle; unsupported devices or init errors lazy-load ONNX Runtime Web (JSPI build when `WebAssembly.Suspending` is available, lightweight `ort.wasm.min.mjs` for CPU-only fallback). A lost GPU device resets the nine causal decoder states and replays from chunk 0 (in Phone mode, retrying native WebGPU once before falling back to CPU).
+- **Portable C99 → WASM SIMD128 Codec:** NMR2 compiles eight C translation units from the native codec (`nmr_pool_tables.c`, `rans_entropy.c`, `rans_streams.c`, `nmr_decoder.c`, `rans_v3.c`, `dct_rdoq.c`, `mc_reconstruct.c`, and `klt_c99.c` with `-DNMR_DECODER_ONLY=1`), running single-threaded with SIMD128 and no pthread pool (8 MiB initial heap). Chunks stream into the unpacker as they arrive, and the wire audit drawer accounts incrementally for 100% of actual chunk lengths and tags (including both inputs during a morph).
+- **Single-Thread Worker (Zero COOP/COEP):** All unpacking, latent editing, and WebGPU/fallback inference run in a dedicated module worker with no `SharedArrayBuffer` requirement, so the site hosts cleanly on GitHub Pages without COOP/COEP headers.
+- **Streaming Playback & Frame Cache:** The poster JPEG displays until the first decoded canvas frame paints; TTFF includes cold decoder startup, and hovering the playback readout shows the latest inference step time. Up to 192 MiB of decoded frames are cached on desktop for instant looping and scrubbing (16 MiB with `ArrayBuffer` recycling in Phone mode).
 - **Zero-Byte Client Latent Ops:**
   - **2× Slow-Mo:** Per-pixel 16-channel `SLERP` midpoint interpolation before neural decoding.
   - **Look:** Whole-clip per-channel contrast and warmth grading in latent space.
@@ -56,12 +57,13 @@ Open **http://127.0.0.1:8790/** in Chrome, Edge, or another WebGPU-capable brows
 web/build_wasm.sh
 node web/test_wasm_parity.mjs
 .venv/bin/python scripts/export_lighttae_onnx.py --verify
+.venv/bin/python scripts/export_lighttae_int8.py --verify
 # With the built site running on port 8790:
 .venv/bin/python web/test_site.py
 ```
 
-- `node web/test_wasm_parity.mjs` compares every unpacked `CHW` float against Python across all six shipped demos, a legacy v2 rANS stream, and a live-packed v3 sequence with adaptive KLT refreshes, LDP QP, quarter-pel MVs, and OBMC, plus fragmented reads and latent edits.
-- `scripts/export_lighttae_onnx.py --verify` (Apple Silicon) checks all displayed RGB frames against native MLX (`~59.8 dB` PSNR parity).
+- `node web/test_wasm_parity.mjs` compares every unpacked `CHW` float against Python across all six shipped demos, a legacy v2 rANS stream, and a live-packed v3 sequence with adaptive KLT refreshes, LDP QP, quarter-pel MVs, and OBMC, plus fragmented reads and both JS and WASM SIMD128 latent edits.
+- `scripts/export_lighttae_onnx.py --verify` and `scripts/export_lighttae_int8.py --verify` (Apple Silicon) check all displayed RGB frames against native MLX (`~59.8 dB` FP16 ONNX, `~49.3 dB` per-channel INT8 parity).
 - Optional real-Metal WebGPU verification (Node 25 + preview server on port 8790):
 
 ```sh
@@ -73,12 +75,12 @@ node web/test_webgpu.mjs
 
 ## Model Weights & Licensing
 
-The upstream [LightX2V `LightTAE v2` checkpoint](https://huggingface.co/lightx2v/Autoencoders/tree/043793f3b3a2ea8db7d0ed8b5a0e8134436d529b) is licensed under Apache-2.0. Keep the staged `LICENSE.txt`, `NOTICE.txt`, icon license, and ONNX Runtime notices alongside deployed builds. The exported `lighttae_v2_fp16.onnx` contains only the 9,844,611 decoder parameters (`19.7 MB` in FP16, no encoder, no external data shards).
+The upstream [LightX2V `LightTAE v2` checkpoint](https://huggingface.co/lightx2v/Autoencoders/tree/043793f3b3a2ea8db7d0ed8b5a0e8134436d529b) is licensed under Apache-2.0. Keep the staged `LICENSE.txt`, `NOTICE.txt`, icon license, and ONNX Runtime notices alongside deployed builds. The exported `lighttae_v2_int8.bin` (`10.3 MB` raw / `8.5 MB` gz) stores the decoder parameters as per-channel `INT8` + `FP16` scales with folded `2×2` polyphase upsamplers; `lighttae_v2_fp16.onnx` (`20.6 MB`) is retained only for lazy ONNX Runtime fallback.
 
-To serve the model from a separate CORS-enabled CDN/mirror while keeping CacheStorage invalidation via content hash, set `MODEL_URL` at build time:
+To serve the models from a separate CORS-enabled CDN/mirror while keeping CacheStorage invalidation via content hash, set `NATIVE_MODEL_URL` and/or `MODEL_URL` at build time:
 
 ```sh
-MODEL_URL=https://example.org/models/lighttae-v2-fp16-v1.onnx web/build_site.sh
+NATIVE_MODEL_URL=https://example.org/models/lighttae-v2-int8-v1.bin MODEL_URL=https://example.org/models/lighttae-v2-fp16-v1.onnx web/build_site.sh
 ```
 
 ---
