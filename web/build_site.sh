@@ -19,7 +19,7 @@ curl -fsSL --retry 3 https://www.apache.org/licenses/LICENSE-2.0.txt -o "$out/LI
 cp web/src/*.js "$out/src/"
 cp nmr_live/static/benchmarks_core.js "$out/src/benchmarks_core.js"
 cp assets/demos/{*.nmrl,benchmarks.json} "$out/demos/"
-cp web/node_modules/onnxruntime-web/dist/{ort.webgpu.min.mjs,ort.jspi.min.mjs,ort-wasm-simd-threaded.jspi.{mjs,wasm},ort-wasm-simd-threaded.asyncify.{mjs,wasm}} "$out/ort/"
+cp web/node_modules/onnxruntime-web/dist/{ort.webgpu.min.mjs,ort.jspi.min.mjs,ort.wasm.min.mjs,ort-wasm-simd-threaded.{mjs,wasm},ort-wasm-simd-threaded.jspi.{mjs,wasm},ort-wasm-simd-threaded.asyncify.{mjs,wasm}} "$out/ort/"
 for file in LICENSE ThirdPartyNotices.txt; do
   curl -fsSL --retry 3 "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.31.1/$file" -o "$out/ort/$file"
 done

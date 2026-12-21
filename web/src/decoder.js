@@ -8,7 +8,12 @@ import initWasm from '../nmr_wasm.js';
 import {readStream, slerpInterpolate2x, applyLatentGrade, morphLatentStreams} from './nmr2_unpacker.js';
 import {LightTaeWebGpuEngine} from './lighttae_webgpu.js';
 
-const MAX_LATENT_BYTES = 192 * 1024 * 1024;
+const DESKTOP_LATENT_BYTES = 192 * 1024 * 1024;
+const MOBILE_LATENT_BYTES = 32 * 1024 * 1024;
+let maxLatentBytes = DESKTOP_LATENT_BYTES;
+let lowMemoryMode = false;
+let nativeModelUrl = null;
+let nativeRetryCount = 0;
 const names = Array.from({length: 9}, (_, i) => 'mem_' + i);
 
 const BUF_USAGE = typeof GPUBufferUsage !== 'undefined'
@@ -52,9 +57,10 @@ let nativeDevice = null;
 
 // Lazy ORT fallback state
 let ort = null;
+let ortKind = null;
 let ortPromise = null;
 let onnxUrl = null;
-let session = null, model = null, gpu = false, nativeMode = false, memory = {}, recovering = false;
+let session = null, gpu = false, nativeMode = false, memory = {}, recovering = false;
 let gpuDevice = null;
 let packPipeline = null, packUniformBuf = null;
 let ortSlots = [
@@ -95,20 +101,20 @@ function getWasm() {
   return (wasmPromise ??= initWasm());
 }
 
-async function loadOrt() {
-  if (ort) return ort;
-  if (!ortPromise) {
-    const useJspi = typeof WebAssembly?.Suspending === 'function';
-    const ortRel = useJspi ? '../ort/ort.jspi.min.mjs' : '../ort/ort.webgpu.min.mjs';
-    const wasmFile = useJspi
-      ? 'ort-wasm-simd-threaded.jspi.wasm'
-      : 'ort-wasm-simd-threaded.asyncify.wasm';
+async function loadOrt(needWebGpu) {
+  const wantKind = !needWebGpu
+    ? 'wasm'
+    : (typeof WebAssembly?.Suspending === 'function' ? 'jspi' : 'webgpu');
+  if (ort && ortKind === wantKind) return ort;
+  if (!ortPromise || ortKind !== wantKind) {
+    const ortRel = wantKind === 'wasm'
+      ? '../ort/ort.wasm.min.mjs'
+      : wantKind === 'jspi'
+        ? '../ort/ort.jspi.min.mjs'
+        : '../ort/ort.webgpu.min.mjs';
     const ortDir = new URL('../ort/', import.meta.url).href;
-    // Prefetch the ORT WASM binary concurrently with module import & ONNX download.
-    const wasmPrefetch = fetch(new URL(wasmFile, ortDir).href)
-      .then(r => (r.ok ? r.arrayBuffer() : null))
-      .catch(() => null);
-    ortPromise = Promise.all([import(ortRel), wasmPrefetch]).then(([mod]) => {
+    ortKind = wantKind;
+    ortPromise = import(ortRel).then(mod => {
       mod.env.wasm.numThreads = 1;
       mod.env.wasm.proxy = false;
       mod.env.wasm.wasmPaths = ortDir;
@@ -116,6 +122,7 @@ async function loadOrt() {
       return mod;
     }).catch(err => {
       ortPromise = null;
+      ortKind = null;
       throw err;
     });
   }
@@ -164,7 +171,7 @@ function touchCache(key) {
 
 function evictCache(neededBytes, protectedKeys) {
   for (const [key, entry] of clipCache) {
-    if (cachedBytes + neededBytes <= MAX_LATENT_BYTES) break;
+    if (cachedBytes + neededBytes <= maxLatentBytes) break;
     if (key === activeBaseKey || protectedKeys?.has(key)) continue;
     clipCache.delete(key);
     cachedBytes -= entry.latentBytes;
@@ -178,7 +185,7 @@ function storeInCache(clip, protectedKeys) {
     cachedBytes -= existing.latentBytes;
   }
   evictCache(clip.latentBytes, protectedKeys);
-  if (cachedBytes + clip.latentBytes <= MAX_LATENT_BYTES) {
+  if (cachedBytes + clip.latentBytes <= maxLatentBytes) {
     clipCache.set(clip.key, clip);
     cachedBytes += clip.latentBytes;
   }
@@ -231,7 +238,7 @@ async function unpackClip({key, url, file, bytes}, {isCancelled, signal, protect
   const result = await readStream(source, clip.bytes, wasm, h => {
     const latentBytes = h.lat_w * h.lat_h * h.n_chunks * 64;
     if (h.channels !== 16 || !h.fps || !h.n_rgb_frames || h.lat_h * h.lat_w > 16384 ||
-        latentBytes > MAX_LATENT_BYTES) {
+        latentBytes > maxLatentBytes) {
       throw Error('Expected a 16-channel Wan clip within browser memory limits');
     }
     evictCache(latentBytes, protectedKeys);
@@ -641,11 +648,26 @@ async function submitPackAndReadback(rgbTensor, index, pixels) {
 async function recoverFromGpuLoss() {
   if (recovering || !gpu) return;
   recovering = true;
+  const wasNative = nativeMode;
   gpu = false;
   clearGpuResources();
   postMessage({type: 'reset'});
   try {
-    await startOrtSession(false);
+    // On mobile/iOS, avoid jumping straight into the ~1.2 GiB ORT CPU fallback
+    // on a transient WebKit GPUProcess reset — try re-acquiring native WebGPU once.
+    if (lowMemoryMode && wasNative && nativeModelUrl && nativeRetryCount < 1) {
+      nativeRetryCount++;
+      try {
+        const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
+        if (adapter?.features.has('shader-f16')) {
+          await startNativeWebGpu(adapter, nativeModelUrl);
+          return;
+        }
+      } catch (err) {
+        console.warn('Native WebGPU recovery failed:', err);
+      }
+    }
+    await startOrtSession(false, 'Recovered to CPU fallback after GPU device loss');
   } finally {
     recovering = false;
   }
@@ -661,7 +683,7 @@ async function startNativeWebGpu(adapter, nativeUrl) {
     fetchCached(nativeUrl, 'nmr-lighttae-v2-int8'),
     adapter.requestDevice({requiredFeatures: ['shader-f16']}),
   ]);
-  const engine = await LightTaeWebGpuEngine.create(device, bundle);
+  const engine = await LightTaeWebGpuEngine.create(device, bundle, {lowMemory: lowMemoryMode});
 
   nativeDevice = device;
   nativeEngine = engine;
@@ -672,22 +694,22 @@ async function startNativeWebGpu(adapter, nativeUrl) {
     if (!gpu || nativeDevice !== device || info?.reason === 'destroyed') return;
     recoverFromGpuLoss();
   });
-  postMessage({type: 'ready', gpu: true, native: true});
+  postMessage({type: 'ready', gpu: true, native: true, lowMemory: lowMemoryMode});
 }
 
-async function startOrtSession(useGPU) {
+async function startOrtSession(useGPU, detail = '') {
   clearGpuResources();
   if (session) await session.release().catch(() => {});
   session = null;
   gpu = useGPU;
   nativeMode = false;
 
-  // Parallelize ORT module+WASM load and ONNX model fetch.
+  // Parallelize ORT module load and ONNX model fetch; do not retain modelBuf globally
+  // after InferenceSession.create() copies it into WASM/GPU memory.
   const [ortMod, modelBuf] = await Promise.all([
-    loadOrt(),
-    model ? Promise.resolve(model) : fetchCached(onnxUrl, 'nmr-lighttae-v2'),
+    loadOrt(useGPU),
+    fetchCached(onnxUrl, 'nmr-lighttae-v2'),
   ]);
-  model = modelBuf;
 
   const options = {executionProviders: [gpu ? 'webgpu' : 'wasm']};
   if (gpu) {
@@ -695,8 +717,11 @@ async function startOrtSession(useGPU) {
       rgb: 'gpu-buffer',
       ...Object.fromEntries(names.map(n => ['new_' + n, 'gpu-buffer'])),
     };
+  } else if (lowMemoryMode) {
+    options.enableMemPattern = false;
+    options.enableCpuMemArena = false;
   }
-  session = await ortMod.InferenceSession.create(new Uint8Array(model), options);
+  session = await ortMod.InferenceSession.create(new Uint8Array(modelBuf), options);
   if (gpu) {
     gpuDevice = ortMod.env.webgpu.device;
     if (!gpuDevice) throw Error('WebGPU device unavailable after session creation');
@@ -706,30 +731,46 @@ async function startOrtSession(useGPU) {
       recoverFromGpuLoss();
     });
   }
-  postMessage({type: 'ready', gpu, native: false});
+  postMessage({type: 'ready', gpu, native: false, lowMemory: lowMemoryMode, detail});
 }
 
-async function init({url, nativeUrl}) {
+async function init({url, nativeUrl, lowMemory = false}) {
   onnxUrl = url;
+  nativeModelUrl = nativeUrl || null;
+  lowMemoryMode = !!lowMemory;
+  maxLatentBytes = lowMemoryMode ? MOBILE_LATENT_BYTES : DESKTOP_LATENT_BYTES;
+  nativeRetryCount = 0;
+
   // Warm up codec WASM in background without blocking GPU init.
   getWasm().catch(() => {});
   const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
   const supported = !!adapter?.features.has('shader-f16');
-  postMessage({type: 'loading', gpu: supported, native: supported && !!nativeUrl});
+  postMessage({type: 'loading', gpu: supported, native: supported && !!nativeUrl, lowMemory: lowMemoryMode});
 
+  let fallbackDetail = '';
   if (supported && nativeUrl) {
     try {
       await startNativeWebGpu(adapter, nativeUrl);
       return;
-    } catch { /* Fall back cleanly to ORT WebGPU or WASM CPU if adapter lacks limits. */ }
+    } catch (err) {
+      fallbackDetail = 'Native WebGPU failed: ' + (err?.message || String(err));
+      console.warn(fallbackDetail);
+    }
+  } else if (!adapter) {
+    fallbackDetail = 'No WebGPU adapter available';
+  } else if (!supported) {
+    fallbackDetail = 'WebGPU adapter lacks shader-f16';
   }
   if (supported && onnxUrl) {
     try {
-      await startOrtSession(true);
+      await startOrtSession(true, fallbackDetail);
       return;
-    } catch { /* Fall back cleanly to WASM CPU. */ }
+    } catch (err) {
+      fallbackDetail = 'ORT WebGPU failed: ' + (err?.message || String(err));
+      console.warn(fallbackDetail);
+    }
   }
-  await startOrtSession(false);
+  await startOrtSession(false, fallbackDetail);
 }
 
 function convertCpuRgbToFrames(rgbTensor, index, pixels) {

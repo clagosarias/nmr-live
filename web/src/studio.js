@@ -11,6 +11,10 @@ const kb = bytes => (bytes/1024).toFixed(1)+' KB';
 const clock = seconds => Math.floor(seconds/60)+':'+String(Math.floor(seconds%60)).padStart(2,'0');
 const now = () => performance.now();
 const demoUrl = name => new URL('./demos/'+name, document.baseURI).href;
+const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
+  (typeof navigator.deviceMemory === 'number' && navigator.deviceMemory <= 4);
+const FRAME_CACHE_BYTES = (isMobile ? 32 : 192) * 1024 * 1024;
 const stage = $('#stage'), poster = $('#poster');
 const canvas = $('canvas');
 let screen = null;
@@ -30,7 +34,7 @@ function clearFrames() {
   frames.clear();
 }
 function computeCapacity(w, h) {
-  return Math.max(12, Math.floor(192*1024*1024/(w*h*4)));
+  return Math.max(12, Math.floor(FRAME_CACHE_BYTES/(w*h*4)));
 }
 function ensureScreen() {
   if (!screen) {
@@ -119,11 +123,11 @@ function draw() {
 // executes on the GPU while step k's async staging readback resolves. A stale
 // completion frees its slot and can never overwrite a new clip or causal state.
 function pump() {
-  const maxInFlight = gpuActive ? 2 : 1;
+  const maxInFlight = (gpuActive && !isMobile) ? 2 : 1;
   while (!failure && active && preparedStreamId === streamId && ready &&
          inFlight < maxInFlight && next < availableChunks) {
     const firstFrame = next === 0 ? 0 : next*4-3;
-    if (firstFrame > position + (playing ? Math.min(32, capacity-5) : 0)) break;
+    if (firstFrame > position + (playing ? Math.min(isMobile ? 12 : 32, capacity-5) : 0)) break;
     const chunkIndex = next++;
     inFlight++;
     worker.postMessage({type:'step', id, streamId, index:chunkIndex, h:active.height/8, w:active.width/8});
@@ -138,6 +142,7 @@ worker.onmessage = ({data}) => {
   if (data.type === 'loading' || data.type === 'ready') {
     gpuActive = !!data.gpu;
     text('#engine', data.gpu ? (data.native ? 'WASM · WebGPU INT8' : 'WASM · WebGPU') : 'WASM · CPU Fallback');
+    $('#engine').title = data.detail || '';
     ready = data.type === 'ready';
     if (ready) {
       ensureScreen();
@@ -195,6 +200,7 @@ worker.postMessage({
   type: 'init',
   url: new URL(MODEL_URL, document.baseURI).href,
   nativeUrl: NATIVE_MODEL_URL ? new URL(NATIVE_MODEL_URL, document.baseURI).href : null,
+  lowMemory: isMobile,
 });
 
 function updateProgress() {

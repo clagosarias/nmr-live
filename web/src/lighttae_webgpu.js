@@ -13,7 +13,7 @@ const MAP_READ = typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 0x0001;
 
 const MEMBLOCK_IDS = [3, 4, 5, 9, 10, 11, 15, 16, 17];
 const UNIFORM_STRIDE = 256; // WebGPU minUniformBufferOffsetAlignment
-const MAX_UNIFORM_SLOTS = 512;
+const MAX_UNIFORM_SLOTS = 1024;
 
 // 1. Load-time INT8 -> FP16 Winograd F(2x2, 3x3) filter transform: U = G * g * G^T
 // Input qBuf: [Co, 3, 3, Ci] int8 packed as u32 (4 x int8 along Ci)
@@ -555,9 +555,7 @@ fn csWinoOut(@builtin(global_invocation_id) gid: vec3<u32>) {
 `;
 
 // 7. Fused 2x2 Polyphase Upsample Conv + INT8 unpack4x8snorm + Direct Scatter Write + Optional ReLU.
-// Reads x [H, W, Ci], INT8 weights [4, nFrames*Co, 4, Ci] + scales [4, nFrames*Co],
-// scatters directly to [frameCount, 2*H, 2*W, Co] (0 Split, 0 Concat).
-// Uses BM=64, BN=64, BK=32 register-tiled shared-memory GEMM.
+// Supports vertical row-strip tiling (yStart, yCount) so up_19_20 aliases directly into winoV.
 const POLYPHASE_UPSAMPLE_WGSL = /* wgsl */ `
 enable f16;
 
@@ -570,6 +568,10 @@ struct PolyParams {
   frameStart: u32,
   frameCount: u32,
   applyRelu: u32,
+  yStart: u32,
+  yCount: u32,
+  _p0: u32,
+  _p1: u32,
 };
 
 @group(0) @binding(0) var<uniform> params: PolyParams;
@@ -601,7 +603,7 @@ fn csPolyUp(
   let loadK4 = tid & 7u;
   let nLocal = lx * 4u;
 
-  let M = params.H * params.W;
+  let M = params.yCount * params.W;
   let H = i32(params.H);
   let W = i32(params.W);
 
@@ -628,7 +630,7 @@ fn csPolyUp(
         let gm = mBase + r;
         var aVal = vec4<f16>(0.0h);
         if (gm < M) {
-          let py = i32(gm / params.W) + offY;
+          let py = i32(params.yStart + (gm / params.W)) + offY;
           let px = i32(gm % params.W) + offX;
           if (py >= 0 && py < H && px >= 0 && px < W) {
             aVal = xIn[(u32(py) * params.W + u32(px)) * params.Ci4 + k4 + loadK4];
@@ -728,7 +730,7 @@ fn csPolyUp(
   let outChanLocal = nBaseLocal + nLocal;
   let fLocal = outChanLocal / Co;
   let ch4 = (outChanLocal % Co) >> 2u;
-  let H2 = params.H * 2u;
+  let H2 = params.yCount * 2u;
   let W2 = params.W * 2u;
   let frameStride = H2 * W2 * params.Co4;
   let fBase = fLocal * frameStride;
@@ -748,7 +750,7 @@ fn csPolyUp(
 `;
 
 // 8. Final Layer (decoder.22): Conv3x3(64 -> 3) + bias + clamp(0,1) + direct pack4x8unorm RGBA8.
-// Weights (3 * 9 * 16 = 432 vec4<f16> = 3.4 KB) loaded once into workgroup shared memory.
+// Supports vertical row-strip input (yStart, yCount, inYBase, inH) with exact global padding.
 const FINAL_RGBA8_WGSL = /* wgsl */ `
 enable f16;
 
@@ -757,6 +759,10 @@ struct FinalParams {
   W8: u32,
   frameCount: u32,
   dstPixelOffset: u32,
+  yStart: u32,
+  yCount: u32,
+  inYBase: u32,
+  inH: u32,
 };
 
 @group(0) @binding(0) var<uniform> params: FinalParams;
@@ -780,13 +786,14 @@ fn csFinalRgba8(
   workgroupBarrier();
 
   let px = gid.x;
-  let py = gid.y;
+  let ly = gid.y;
   let f = gid.z;
-  if (px >= params.W8 || py >= params.H8 || f >= params.frameCount) { return; }
+  if (px >= params.W8 || ly >= params.yCount || f >= params.frameCount) { return; }
 
+  let py = params.yStart + ly;
   let H = i32(params.H8);
   let W = i32(params.W8);
-  let frameBase = f * params.H8 * params.W8 * 16u;
+  let frameBase = f * params.inH * params.W8 * 16u;
 
   var r = 0.0;
   var g = 0.0;
@@ -795,11 +802,12 @@ fn csFinalRgba8(
   for (var ky = 0; ky < 3; ky++) {
     let iy = i32(py) + ky - 1;
     if (iy < 0 || iy >= H) { continue; }
+    let inLocalY = u32(iy) - params.inYBase;
     for (var kx = 0; kx < 3; kx++) {
       let ix = i32(px) + kx - 1;
       if (ix < 0 || ix >= W) { continue; }
       let tap = u32(ky * 3 + kx);
-      let inBase = frameBase + (u32(iy) * params.W8 + u32(ix)) * 16u;
+      let inBase = frameBase + (inLocalY * params.W8 + u32(ix)) * 16u;
       let wOff0 = tap * 16u;
       let wOff1 = (9u + tap) * 16u;
       let wOff2 = (18u + tap) * 16u;
@@ -840,12 +848,13 @@ function parseInt8Bundle(arrayBuffer) {
 }
 
 export class LightTaeWebGpuEngine {
-  constructor(device, manifest, weights, pipelines, layouts) {
+  constructor(device, manifest, weights, pipelines, layouts, {lowMemory = false} = {}) {
     this.device = device;
     this.manifest = manifest;
     this.weights = weights; // map of GPU buffers (winoU, bias, polyQ/scale, stem, final)
     this.pipelines = pipelines;
     this.layouts = layouts;
+    this.lowMemory = !!lowMemory;
 
     this.uniformCpu = new Uint32Array((MAX_UNIFORM_SLOTS * UNIFORM_STRIDE) / 4);
     this.uniformF32 = new Float32Array(this.uniformCpu.buffer);
@@ -861,17 +870,32 @@ export class LightTaeWebGpuEngine {
     this.zUploadBuf = null;
     this.zUploadBytes = 0;
 
-    // Ping-pong output + staging buffers for 2-deep async pipelining
-    this.slots = [
-      {rgbaBuf: null, stagingBuf: null, byteSize: 0, busy: Promise.resolve()},
-      {rgbaBuf: null, stagingBuf: null, byteSize: 0, busy: Promise.resolve()},
-    ];
+    // Persistent BindGroup cache (eliminates ~116 new GPUBindGroup/chunk in WebKit GPUProcess)
+    this._bufIds = new WeakMap();
+    this._nextBufId = 1;
+    this._bgCache = new Map();
+
+    // 1 slot in lowMemory (iOS/mobile) to cut VRAM & avoid dual concurrent command buffers;
+    // 2 ping-pong slots on desktop WebGPU for 2-deep async staging pipelining.
+    const numSlots = this.lowMemory ? 1 : 2;
+    this.slots = Array.from({length: numSlots}, () => ({
+      rgbaBuf: null, stagingBuf: null, byteSize: 0, busy: Promise.resolve(),
+    }));
     this.nextSlot = 0;
     this.encodeChain = Promise.resolve();
     this.destroyed = false;
   }
 
-  static async create(device, arrayBuffer) {
+  _bufId(buf) {
+    let id = this._bufIds.get(buf);
+    if (!id) {
+      id = this._nextBufId++;
+      this._bufIds.set(buf, id);
+    }
+    return id;
+  }
+
+  static async create(device, arrayBuffer, options = {}) {
     const {manifest, bytes, base} = parseInt8Bundle(arrayBuffer);
 
     const makeLayout = (entries) => device.createBindGroupLayout({entries});
@@ -981,10 +1005,11 @@ export class LightTaeWebGpuEngine {
     await device.queue.onSubmittedWorkDone();
     for (const buf of tempBuffers) destroySafe(buf);
 
-    return new LightTaeWebGpuEngine(device, manifest, weights, pipelines, layouts);
+    return new LightTaeWebGpuEngine(device, manifest, weights, pipelines, layouts, options);
   }
 
   _clearActivations() {
+    this._bgCache.clear();
     for (const b of this.mem) destroySafe(b);
     this.mem = [];
     if (this.acts) {
@@ -1012,9 +1037,7 @@ export class LightTaeWebGpuEngine {
     const s0Bytes = h * w * 256 * 2;
     const s1Bytes = (2 * h) * (2 * w) * 128 * 2;
     const s2Bytes = (4 * h) * (4 * w) * 64 * 2;
-    const tailFrameBytes = (8 * h) * (8 * w) * 64 * 2;
     const maxBind = d.limits?.maxStorageBufferBindingSize || (128 * 1024 * 1024);
-    this.tailBatch = (2 * tailFrameBytes <= maxBind) ? 2 : 1;
 
     // 9 causal state buffers: 3 @ stage 0, 3 @ stage 1, 3 @ stage 2
     this.mem = [
@@ -1023,23 +1046,23 @@ export class LightTaeWebGpuEngine {
       mk(s2Bytes), mk(s2Bytes), mk(s2Bytes),
     ];
 
-    // Winograd strip workspace capped <= 32 MiB (or maxBind / 2) so Stage 2 stays L2-friendly
-    const winoCap = Math.min(32 * 1024 * 1024, Math.floor(maxBind / 2));
+    // Winograd strip workspace (also reused as row-strip tail buffer for up_19_20 -> dec_22!).
+    // 12 MiB on mobile/iOS vs 32 MiB on desktop keeps peak GPU VRAM well within iOS Jetsam limits.
+    const targetWino = this.lowMemory ? 12 * 1024 * 1024 : 32 * 1024 * 1024;
+    const minTailStrip = (8 * w) * 64 * 2 * 12; // >= 12 full-res rows (4 input rows + 2 halo rows)
+    const winoCap = Math.min(Math.max(targetWino, minTailStrip), Math.floor(maxBind / 2));
     this.winoMaxBytes = winoCap;
 
+    // Shared ephemeral scratch buffers across stages 0/1/2 (never live simultaneously).
+    const scratchBytes = Math.max(s0Bytes, s1Bytes, s2Bytes);
     this.acts = {
       x0: mk(h * w * 16 * 2),
       s0A: mk(s0Bytes),
-      s0B: mk(s0Bytes),
-      s0C: mk(s0Bytes),
       s1A: mk(s1Bytes),
-      s1B: mk(s1Bytes),
-      s1C: mk(s1Bytes),
-      s2Frames: mk(s2Bytes * 2, BUF_USAGE.COPY_SRC),
       s2A: mk(s2Bytes),
-      s2B: mk(s2Bytes),
-      s2C: mk(s2Bytes),
-      tail: mk(tailFrameBytes * this.tailBatch),
+      s2Next: mk(s2Bytes),
+      scratchA: mk(scratchBytes),
+      scratchB: mk(scratchBytes),
       winoV: mk(winoCap),
       winoM: mk(Math.ceil(winoCap / 2)),
     };
@@ -1051,6 +1074,7 @@ export class LightTaeWebGpuEngine {
   _ensureSlotBuffers(slot, byteLength) {
     const s = this.slots[slot];
     if (!s.rgbaBuf || s.byteSize < byteLength) {
+      this._bgCache.clear();
       destroySafe(s.rgbaBuf);
       destroySafe(s.stagingBuf);
       s.rgbaBuf = this.device.createBuffer({
@@ -1067,7 +1091,7 @@ export class LightTaeWebGpuEngine {
 
   async submitStep(latent, h, w, index) {
     const slot = this.nextSlot;
-    this.nextSlot ^= 1;
+    this.nextSlot = (this.nextSlot + 1) % this.slots.length;
     // Serialize encoding & causal state updates strictly in submission order,
     // without blocking on the previous step's async mapAsync readback.
     const submitTask = this.encodeChain.then(async () => {
@@ -1112,12 +1136,18 @@ export class LightTaeWebGpuEngine {
     };
 
     const uEntry = {binding: 0, resource: {buffer: this.uniformBuf, size: UNIFORM_STRIDE}};
-    const bgCache = new Map();
-    const getBg = (key, layout, entries) => {
-      let bg = bgCache.get(key);
+    const getBg = (tag, layout, entries) => {
+      let key = tag;
+      for (let i = 0; i < entries.length; i++) {
+        const res = entries[i].resource;
+        key += ':' + this._bufId(res.buffer);
+        if (res.offset) key += '@' + res.offset;
+        if (res.size) key += '#' + res.size;
+      }
+      let bg = this._bgCache.get(key);
       if (!bg) {
         bg = d.createBindGroup({layout, entries: [uEntry, ...entries]});
-        bgCache.set(key, bg);
+        this._bgCache.set(key, bg);
       }
       return bg;
     };
@@ -1136,14 +1166,10 @@ export class LightTaeWebGpuEngine {
         uF32[off + 4 + i] = mean[i];
         uF32[off + 20 + i] = std[i];
       }
-      const bg = d.createBindGroup({
-        layout: this.layouts.prep,
-        entries: [
-          uEntry,
-          {binding: 1, resource: {buffer: this.zUploadBuf}},
-          {binding: 2, resource: {buffer: this.acts.x0}},
-        ],
-      });
+      const bg = getBg('prep', this.layouts.prep, [
+        {binding: 1, resource: {buffer: this.zUploadBuf}},
+        {binding: 2, resource: {buffer: this.acts.x0}},
+      ]);
       const pass = enc.beginComputePass();
       pass.setPipeline(this.pipelines.prep);
       pass.setBindGroup(0, bg, [idx * UNIFORM_STRIDE]);
@@ -1154,17 +1180,13 @@ export class LightTaeWebGpuEngine {
     // Pass 0b: Input stem decoder.1 (16 -> 256, 3x3, ReLU) -> acts.s0A
     {
       const uOff = allocUniformU32([h, w, 64, 0]);
-      const bg = d.createBindGroup({
-        layout: this.layouts.stem,
-        entries: [
-          uEntry,
-          {binding: 1, resource: {buffer: this.acts.x0}},
-          {binding: 2, resource: {buffer: this.weights['1.q']}},
-          {binding: 3, resource: {buffer: this.weights['1.scale']}},
-          {binding: 4, resource: {buffer: this.weights['1.bias']}},
-          {binding: 5, resource: {buffer: this.acts.s0A}},
-        ],
-      });
+      const bg = getBg('stem', this.layouts.stem, [
+        {binding: 1, resource: {buffer: this.acts.x0}},
+        {binding: 2, resource: {buffer: this.weights['1.q']}},
+        {binding: 3, resource: {buffer: this.weights['1.scale']}},
+        {binding: 4, resource: {buffer: this.weights['1.bias']}},
+        {binding: 5, resource: {buffer: this.acts.s0A}},
+      ]);
       const pass = enc.beginComputePass();
       pass.setPipeline(this.pipelines.stem);
       pass.setBindGroup(0, bg, [uOff]);
@@ -1190,34 +1212,22 @@ export class LightTaeWebGpuEngine {
       const uW = this.weights[key + '.u'];
       const bW = this.weights[key + '.bias'];
 
-      const inBg = d.createBindGroup({
-        layout: this.layouts.winoIn,
-        entries: [
-          uEntry,
-          {binding: 1, resource: {buffer: srcA}},
-          {binding: 2, resource: {buffer: srcB}},
-          {binding: 3, resource: {buffer: this.acts.winoV}},
-        ],
-      });
-      const gemmBg = d.createBindGroup({
-        layout: this.layouts.winoGemm,
-        entries: [
-          uEntry,
-          {binding: 1, resource: {buffer: this.acts.winoV}},
-          {binding: 2, resource: {buffer: uW}},
-          {binding: 3, resource: {buffer: this.acts.winoM}},
-        ],
-      });
-      const outBg = d.createBindGroup({
-        layout: this.layouts.winoOut,
-        entries: [
-          uEntry,
-          {binding: 1, resource: {buffer: this.acts.winoM}},
-          {binding: 2, resource: {buffer: bW}},
-          {binding: 3, resource: {buffer: skipBuf}},
-          {binding: 4, resource: {buffer: outBuf}},
-        ],
-      });
+      const inBg = getBg('wi', this.layouts.winoIn, [
+        {binding: 1, resource: {buffer: srcA}},
+        {binding: 2, resource: {buffer: srcB}},
+        {binding: 3, resource: {buffer: this.acts.winoV}},
+      ]);
+      const gemmBg = getBg('wg', this.layouts.winoGemm, [
+        {binding: 1, resource: {buffer: this.acts.winoV}},
+        {binding: 2, resource: {buffer: uW}},
+        {binding: 3, resource: {buffer: this.acts.winoM}},
+      ]);
+      const outBg = getBg('wo', this.layouts.winoOut, [
+        {binding: 1, resource: {buffer: this.acts.winoM}},
+        {binding: 2, resource: {buffer: bW}},
+        {binding: 3, resource: {buffer: skipBuf}},
+        {binding: 4, resource: {buffer: outBuf}},
+      ]);
 
       for (let tileStart = 0; tileStart < totalTiles; tileStart += maxStrip) {
         const tileCount = Math.min(maxStrip, totalTiles - tileStart);
@@ -1253,108 +1263,114 @@ export class LightTaeWebGpuEngine {
     };
 
     // Helper: run 3 causal MemBlocks with zero-copy state pointer swapping!
-    // Returns the buffer holding the output activation.
-    const runStageBlocks = (xBuf, scratchA, scratchB, firstLayer, memOffset, H, W, C) => {
+    const runStageBlocks = (xBuf, firstLayer, memOffset, H, W, C) => {
+      const scratchA = this.acts.scratchA;
+      const scratchB = this.acts.scratchB;
       let cur = xBuf;
       for (let i = 0; i < 3; i++) {
         const layerId = firstLayer + i;
         const mIdx = memOffset + i;
         const prevMem = this.mem[mIdx];
-        // conv_0: dual-input (cur, prevMem) -> scratchA (ReLU)
         runWinoConv(`${layerId}.conv.0`, H, W, C, cur, prevMem, true, cur, false, scratchA);
-        // conv_2: scratchA -> scratchB (ReLU)
         runWinoConv(`${layerId}.conv.2`, H, W, C, scratchA, scratchA, false, cur, false, scratchB);
-        // conv_4: scratchB + skip(cur) -> prevMem (ReLU) — reuses old prevMem buffer!
         runWinoConv(`${layerId}.conv.4`, H, W, C, scratchB, scratchB, false, cur, true, prevMem);
-        // Zero-copy causal state update: cur becomes new mem[mIdx], prevMem holds new cur!
         this.mem[mIdx] = cur;
         cur = prevMem;
       }
       return cur;
     };
 
-    // Helper: fused 2x2 polyphase upsample + direct scatter write
-    const runPolyUp = (name, xBuf, xOffset, xSize, outBuf, outOffset, outSize, H, W, Ci, Co, nFrames, frameStart, frameCount, applyRelu) => {
-      const uOff = allocUniformU32([H, W, Ci / 4, Co / 4, nFrames * Co, frameStart, frameCount, applyRelu ? 1 : 0]);
-      const bg = d.createBindGroup({
-        layout: this.layouts.poly,
-        entries: [
-          uEntry,
-          {binding: 1, resource: {buffer: xBuf, offset: xOffset, size: xSize}},
-          {binding: 2, resource: {buffer: this.weights[name + '.q']}},
-          {binding: 3, resource: {buffer: this.weights[name + '.scale']}},
-          {binding: 4, resource: {buffer: outBuf, offset: outOffset, size: outSize}},
-        ],
-      });
+    // Helper: fused 2x2 polyphase upsample + direct scatter write (with optional row-strip tiling)
+    const runPolyUp = (name, xBuf, outBuf, H, W, Ci, Co, nFrames, frameStart, frameCount, applyRelu, yStart = 0, yCount = H) => {
+      const uOff = allocUniformU32([H, W, Ci / 4, Co / 4, nFrames * Co, frameStart, frameCount, applyRelu ? 1 : 0, yStart, yCount, 0, 0]);
+      const bg = getBg('poly_' + name, this.layouts.poly, [
+        {binding: 1, resource: {buffer: xBuf}},
+        {binding: 2, resource: {buffer: this.weights[name + '.q']}},
+        {binding: 3, resource: {buffer: this.weights[name + '.scale']}},
+        {binding: 4, resource: {buffer: outBuf}},
+      ]);
       const pass = enc.beginComputePass();
       pass.setPipeline(this.pipelines.poly);
       pass.setBindGroup(0, bg, [uOff]);
-      pass.dispatchWorkgroups(Math.ceil((H * W) / 64), Math.ceil((frameCount * Co) / 64), 4);
+      pass.dispatchWorkgroups(Math.ceil((yCount * W) / 64), Math.ceil((frameCount * Co) / 64), 4);
       pass.end();
     };
 
-    // Helper: final decoder.22 -> direct pack4x8unorm RGBA8
-    const runFinalRgba8 = (tailBuf, tailOffset, tailSize, frameCount, dstPixelOffset) => {
-      const uOff = allocUniformU32([height, width, frameCount, dstPixelOffset]);
-      const bg = d.createBindGroup({
-        layout: this.layouts.final,
-        entries: [
-          uEntry,
-          {binding: 1, resource: {buffer: tailBuf, offset: tailOffset, size: tailSize}},
-          {binding: 2, resource: {buffer: this.weights['22.weight']}},
-          {binding: 3, resource: {buffer: this.weights['22.bias']}},
-          {binding: 4, resource: {buffer: this.slots[slot].rgbaBuf, size: totalBytes}},
-        ],
-      });
+    // Helper: final decoder.22 -> direct pack4x8unorm RGBA8 (supports vertical row strips)
+    const runFinalRgba8 = (tailBuf, frameCount, dstPixelOffset, yStart, yCount, inYBase, inH) => {
+      const uOff = allocUniformU32([height, width, frameCount, dstPixelOffset, yStart, yCount, inYBase, inH]);
+      const bg = getBg('final_' + slot, this.layouts.final, [
+        {binding: 1, resource: {buffer: tailBuf}},
+        {binding: 2, resource: {buffer: this.weights['22.weight']}},
+        {binding: 3, resource: {buffer: this.weights['22.bias']}},
+        {binding: 4, resource: {buffer: this.slots[slot].rgbaBuf}},
+      ]);
       const pass = enc.beginComputePass();
       pass.setPipeline(this.pipelines.final);
       pass.setBindGroup(0, bg, [uOff]);
-      pass.dispatchWorkgroups(Math.ceil(width / 16), Math.ceil(height / 16), frameCount);
+      pass.dispatchWorkgroups(Math.ceil(width / 16), Math.ceil(yCount / 16), frameCount);
       pass.end();
     };
 
     // Stage 0: 3 MemBlocks at (H, W, 256)
-    const s0Bytes = h * w * 256 * 2;
-    const s0Out = runStageBlocks(this.acts.s0A, this.acts.s0B, this.acts.s0C, 3, 0, h, w, 256);
-    // Keep acts.s0A referencing the returned activation buffer so pointer swaps stay tracked!
+    const s0Out = runStageBlocks(this.acts.s0A, 3, 0, h, w, 256);
     this.acts.s0A = s0Out;
 
     // Upsample 0: up_7_8 (H, W, 256) -> (2H, 2W, 128)
-    const s1Bytes = (2 * h) * (2 * w) * 128 * 2;
-    runPolyUp('up_7_8', s0Out, 0, s0Bytes, this.acts.s1A, 0, s1Bytes, h, w, 256, 128, 1, 0, 1, false);
+    runPolyUp('up_7_8', s0Out, this.acts.s1A, h, w, 256, 128, 1, 0, 1, false);
 
     // Stage 1: 3 MemBlocks at (2H, 2W, 128)
-    const s1Out = runStageBlocks(this.acts.s1A, this.acts.s1B, this.acts.s1C, 9, 3, 2 * h, 2 * w, 128);
+    const s1Out = runStageBlocks(this.acts.s1A, 9, 3, 2 * h, 2 * w, 128);
     this.acts.s1A = s1Out;
 
-    // Upsample 1: up_13_14 (2H, 2W, 128) -> [2, 4H, 4W, 64]
-    const s2Bytes = (4 * h) * (4 * w) * 64 * 2;
-    runPolyUp('up_13_14', s1Out, 0, s1Bytes, this.acts.s2Frames, 0, s2Bytes * 2, 2 * h, 2 * w, 128, 64, 2, 0, 2, false);
+    // Upsample 1: up_13_14 (2H, 2W, 128) -> frame 0 directly to s2A, frame 1 directly to s2Next
+    runPolyUp('up_13_14', s1Out, this.acts.s2A, 2 * h, 2 * w, 128, 64, 2, 0, 1, false);
+    runPolyUp('up_13_14', s1Out, this.acts.s2Next, 2 * h, 2 * w, 128, 64, 2, 1, 1, false);
 
     // Stage 2: 2 sequential temporal substeps at (4H, 4W, 64)
-    const tailFrameBytes = height * width * 64 * 2;
+    // Tail (up_19_20 -> dec_22) runs in vertical row strips aliased directly inside acts.winoV
+    // (0 MiB dedicated tail buffer instead of 97.5 MiB!).
+    const H4 = 4 * h;
+    const W4 = 4 * w;
+    const rowBytesFullRes = width * 64 * 2;
+    const maxTailRows = Math.floor(this.winoMaxBytes / rowBytesFullRes);
+    const stripH4 = Math.max(4, Math.min(H4, (Math.floor(maxTailRows / 2) - 2)));
     let emittedOffset = 0;
 
+    const subInputs = [this.acts.s2A, this.acts.s2Next];
+    const subOutputs = [];
+
     for (let sub = 0; sub < 2; sub++) {
-      // Copy substep slice from s2Frames into s2A? Even better: copyBufferToBuffer (1.6 MB -> 0.01 ms)
-      // so runStageBlocks can zero-copy swap s2A with mem[6..8] without aliasing s2Frames!
-      enc.copyBufferToBuffer(this.acts.s2Frames, sub * s2Bytes, this.acts.s2A, 0, s2Bytes);
-      const s2Out = runStageBlocks(this.acts.s2A, this.acts.s2B, this.acts.s2C, 15, 6, 4 * h, 4 * w, 64);
-      this.acts.s2A = s2Out;
+      const s2Out = runStageBlocks(subInputs[sub], 15, 6, H4, W4, 64);
+      subOutputs.push(s2Out);
 
       // On chunk 0, frames 0, 1, 2 are trimmed — skip stateless up_19_20 & dec_22 for them!
       if (index === 0 && sub === 0) continue;
 
       const fStart = (index === 0) ? 1 : 0;
       const fTotal = (index === 0) ? 1 : 2;
-      for (let f = 0; f < fTotal; f += this.tailBatch) {
-        const count = Math.min(this.tailBatch, fTotal - f);
-        const tBytes = count * tailFrameBytes;
-        runPolyUp('up_19_20', s2Out, 0, s2Bytes, this.acts.tail, 0, tBytes, 4 * h, 4 * w, 64, 64, 2, fStart + f, count, true);
-        runFinalRgba8(this.acts.tail, 0, tBytes, count, emittedOffset);
-        emittedOffset += count * pixels;
+      for (let f = 0; f < fTotal; f++) {
+        for (let y4Start = 0; y4Start < H4; y4Start += stripH4) {
+          const y4End = Math.min(H4, y4Start + stripH4);
+          const y4InStart = Math.max(0, y4Start - 1);
+          const y4InEnd = Math.min(H4, y4End + 1);
+          const y4InCount = y4InEnd - y4InStart;
+          runPolyUp('up_19_20', s2Out, this.acts.winoV, H4, W4, 64, 64, 2, fStart + f, 1, true, y4InStart, y4InCount);
+          runFinalRgba8(
+            this.acts.winoV,
+            1,
+            emittedOffset,
+            y4Start * 2,
+            (y4End - y4Start) * 2,
+            y4InStart * 2,
+            y4InCount * 2,
+          );
+        }
+        emittedOffset += pixels;
       }
     }
+    this.acts.s2A = subOutputs[0];
+    this.acts.s2Next = subOutputs[1];
 
     // Copy packed RGBA8 into ping-pong staging buffer
     enc.copyBufferToBuffer(this.slots[slot].rgbaBuf, 0, this.slots[slot].stagingBuf, 0, totalBytes);

@@ -19,6 +19,6 @@ for f in "$src"/rans_entropy.c "$src"/rans_streams.c "$src"/nmr_decoder.c "$src"
   objs+=("$o")
 done
 emcc -O3 -msimd128 -flto "${objs[@]}" \
-  --no-entry -sMODULARIZE=1 -sEXPORT_ES6=1 -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576 \
+  --no-entry -sMODULARIZE=1 -sEXPORT_ES6=1 -sINITIAL_MEMORY=8388608 -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576 \
   -sEXPORTED_FUNCTIONS="$exports" -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPF32,HEAPF64 \
   -o build/nmr_wasm.js
