@@ -113,6 +113,8 @@ class _RuntimeState:
         self.lighttae_weights_cache: tuple[bytes, str] | None = None
         self.lighttae_onnx_cache: tuple[bytes, str] | None = None
         self.lighttae_onnx_path: Path | None = None
+        self.lighttae_int8_cache: tuple[bytes, str] | None = None
+        self.lighttae_int8_path: Path | None = None
         self.repack_cache_max_bytes = max(0, int(repack_cache_max_bytes))
         self.repack_cache_max_entries = max(0, int(repack_cache_max_entries))
         self.thumb_cache_max_entries = max(0, int(thumb_cache_max_entries))
@@ -619,6 +621,52 @@ class _RuntimeState:
         etag = compute_etag(payload)
         with self.cache_lock:
             self.lighttae_onnx_cache = (payload, etag)
+        return payload, etag
+
+    def get_lighttae_int8_payload(self) -> tuple[bytes, str]:
+        """Return cached `(payload_bytes, etag)` for the INT8 native WebGPU LightTAE v2 bundle without acquiring `mlx_lock`."""
+        with self.cache_lock:
+            if self.lighttae_int8_cache is not None:
+                return self.lighttae_int8_cache
+
+        if self.lighttae_int8_path is not None:
+            candidates = [Path(self.lighttae_int8_path)]
+        else:
+            candidates = [
+                LIGHTVAE_CACHE_DIR / "lighttae_v2_int8.bin",
+                PKG_ROOT / "web" / "build" / "lighttae_v2_int8.bin",
+                PKG_ROOT / "site" / "lighttae_v2_int8.bin",
+            ]
+        int8_path = next((p for p in candidates if p.is_file()), None)
+        if int8_path is None:
+            target = LIGHTVAE_CACHE_DIR / "lighttae_v2_int8.bin"
+            try:
+                ensure_files = _player_attr("ensure_lightvae_files", ensure_lightvae_files)
+                lt_path, _ = ensure_files()
+                if Path(lt_path).is_file():
+                    import importlib.util
+
+                    export_script = PKG_ROOT / "scripts" / "export_lighttae_int8.py"
+                    if export_script.is_file():
+                        spec = importlib.util.spec_from_file_location("_nmr_export_lighttae_int8", export_script)
+                        if spec is not None and spec.loader is not None:
+                            mod = importlib.util.module_from_spec(spec)
+                            spec.loader.exec_module(mod)
+                            tmp = target.with_suffix(".bin.tmp")
+                            mod.export_int8(tmp, Path(lt_path))
+                            tmp.replace(target)
+                            int8_path = target
+            except Exception:
+                int8_path = None
+
+        if int8_path is None or not int8_path.is_file():
+            raise FileNotFoundError("LightTAE INT8 bundle not found")
+
+        payload = int8_path.read_bytes()
+        compute_etag = _player_attr("_compute_etag", _compute_etag)
+        etag = compute_etag(payload)
+        with self.cache_lock:
+            self.lighttae_int8_cache = (payload, etag)
         return payload, etag
 
     def start_live(

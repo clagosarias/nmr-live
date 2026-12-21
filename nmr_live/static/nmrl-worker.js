@@ -1,4 +1,6 @@
-/* Dedicated ES Module Web Worker for client-side WASM .nmrl unpacking and LightTAE v2 WebGPU/WASM inference. */
+/* Dedicated ES Module Web Worker for Live Player client-side WASM .nmrl unpacking
+ * and LightTAE v2 synthesis via the shared client-core BackendSupervisor (P4).
+ * Uses Native WebGPU INT8 when available, with automatic fallback to ORT WebGPU -> ORT WASM. */
 import initWasm from '/static/nmr_wasm.js';
 import {
   parseNmrl,
@@ -8,43 +10,42 @@ import {
   slerpInterpolate2x,
   applyLatentGrade,
 } from '/static/nmr2_unpacker.js';
-import * as ort from '/static/ort/ort.webgpu.min.mjs';
+import {BackendSupervisor} from '/static/client-core/backends/supervisor.js';
+import {detectDefaultProfileName} from '/static/client-core/profiles.js';
 import '/static/stream_framing.js';
 
 const { closeBitmaps, readLengthPrefixedStream } = globalThis.NmrStreamFraming;
 
-ort.env.wasm.numThreads = 1;
-ort.env.wasm.proxy = false;
-ort.env.wasm.wasmPaths = '/static/ort/';
-
 const MODEL_CACHE_NAME = 'nmr-lighttae-onnx-v1';
 const RAW_CACHE_MAX = 8;
-const STATE_NAMES = Array.from({ length: 9 }, (_, i) => 'mem_' + i);
 
 let wasmPromise = null;
-let session = null;
-let modelBytes = null;
-let loadedModelUrl = null;
-let gpuActive = false;
-let nhwcStates = false;
-let f16ToU8 = null;
-let memory = {};
+let lazyOrtPromise = null;
+let loadedModelKey = null;
 const rawCache = new Map();
 let activeCtrl = null;
 let activeStreamId = null;
+
+function loadLiveOrt() {
+  if (!lazyOrtPromise) {
+    lazyOrtPromise = import('/static/ort/ort.webgpu.min.mjs').then((mod) => {
+      mod.env.wasm.numThreads = 1;
+      mod.env.wasm.proxy = false;
+      mod.env.wasm.wasmPaths = '/static/ort/';
+      return mod;
+    }).catch((err) => {
+      lazyOrtPromise = null;
+      throw err;
+    });
+  }
+  return lazyOrtPromise;
+}
 
 function ensureWasm() {
   if (!wasmPromise) {
     wasmPromise = initWasm();
   }
   return wasmPromise;
-}
-
-function clearLightTaeState() {
-  for (const tensor of Object.values(memory)) {
-    try { tensor.dispose(); } catch (_) {}
-  }
-  memory = {};
 }
 
 function cachePutRaw(url, etag, bytes) {
@@ -64,7 +65,6 @@ async function fetchRawNmrlWithEtag(rawUrl, signal) {
   }
   const resp = await fetch(rawUrl, { headers, signal });
   if (resp.status === 304 && cached) {
-    // Refresh LRU position
     cachePutRaw(rawUrl, cached.etag, cached.bytes);
     return { bytes: cached.bytes, revalidated: true };
   }
@@ -77,7 +77,7 @@ async function fetchRawNmrlWithEtag(rawUrl, signal) {
   return { bytes, revalidated: false };
 }
 
-async function fetchModelWithEtag(url) {
+async function fetchModelWithEtag(url, cacheName = MODEL_CACHE_NAME) {
   let cache = null;
   let headEtag = '';
   try {
@@ -97,7 +97,7 @@ async function fetchModelWithEtag(url) {
 
   try {
     if (self.caches && typeof self.caches.open === 'function') {
-      cache = await self.caches.open(MODEL_CACHE_NAME);
+      cache = await self.caches.open(cacheName || MODEL_CACHE_NAME);
       if (headEtag) {
         const hit = await cache.match(makeCacheKey(headEtag));
         if (hit) {
@@ -106,13 +106,12 @@ async function fetchModelWithEtag(url) {
       }
     }
   } catch (_) {
-    // Private browsing or insecure contexts may disable CacheStorage
     cache = null;
   }
 
   const resp = await fetch(url);
   if (!resp.ok) {
-    throw new Error(`LightTAE ONNX download failed (${resp.status})`);
+    throw new Error(`LightTAE model download failed (${resp.status})`);
   }
   const respEtag = (resp.headers.get('etag') || headEtag || '').trim();
   if (cache) {
@@ -121,154 +120,49 @@ async function fetchModelWithEtag(url) {
   return resp.arrayBuffer();
 }
 
-function getF16ToU8() {
-  if (f16ToU8) return f16ToU8;
-  const lut = new Uint8Array(65536);
-  for (let bits = 0; bits < 65536; bits++) {
-    const sign = (bits >>> 15) & 1;
-    const exp = (bits >>> 10) & 0x1f;
-    const frac = bits & 0x3ff;
-    let val;
-    if (exp === 0) val = (frac / 1024) * 2 ** -14;
-    else if (exp === 31) val = frac ? 0 : Infinity;
-    else val = (1 + frac / 1024) * 2 ** (exp - 15);
-    if (sign) val = -val;
-    lut[bits] = val <= 0 ? 0 : val >= 1 ? 255 : Math.round(val * 255);
-  }
-  f16ToU8 = lut;
-  return lut;
-}
+const supervisor = new BackendSupervisor({
+  onEvent(event) {
+    if (event.type === 'loading' || event.type === 'ready') {
+      self.postMessage({ type: event.type, gpu: event.gpu, native: event.native });
+    }
+  },
+  fetchModel: fetchModelWithEtag,
+  ortBaseUrl: '/static/ort/',
+  ortLoader: loadLiveOrt,
+  preferGpuRgbOutput: false,
+});
 
-function detectNhwcStates(sess) {
-  const meta = sess?.inputMetadata;
-  if (!meta) return false;
-  const entry = Array.isArray(meta)
-    ? meta.find((m) => m && m.name === 'mem_0')
-    : meta.mem_0;
-  const shape = entry?.shape || entry?.dimensions;
-  return Array.isArray(shape) && shape.length === 4 && shape[3] === 256;
-}
-
-async function startSession(useGpu) {
-  clearLightTaeState();
-  if (session) {
-    await session.release().catch(() => {});
-    session = null;
-  }
-  gpuActive = !!useGpu;
-  const options = { executionProviders: [gpuActive ? 'webgpu' : 'wasm'] };
-  if (gpuActive) {
-    options.preferredOutputLocation = Object.fromEntries(
-      STATE_NAMES.map((n) => ['new_' + n, 'gpu-buffer']),
-    );
-  }
-  session = await ort.InferenceSession.create(new Uint8Array(modelBytes), options);
-  nhwcStates = detectNhwcStates(session);
-  self.postMessage({ type: 'ready', gpu: gpuActive });
-}
-
-async function ensureSession(modelUrl) {
-  if (session && loadedModelUrl === modelUrl) {
+async function ensureSession(modelUrl, nativeModelUrl = null) {
+  const key = `${modelUrl || ''}|${nativeModelUrl || ''}`;
+  if (supervisor.backend && loadedModelKey === key) {
     return;
   }
-  const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
-  const supported = !!adapter?.features?.has('shader-f16');
-  self.postMessage({ type: 'loading', gpu: supported });
-  if (!modelBytes || loadedModelUrl !== modelUrl) {
-    modelBytes = await fetchModelWithEtag(modelUrl);
-    loadedModelUrl = modelUrl;
-  }
-  if (supported) {
-    try {
-      await startSession(true);
-      return;
-    } catch (_) {
-      // Adapter can lack limits or kernels; fall back to WASM execution provider
-    }
-  }
-  await startSession(false);
+  await supervisor.init({
+    url: modelUrl,
+    nativeUrl: nativeModelUrl,
+    profile: detectDefaultProfileName(),
+  });
+  loadedModelKey = key;
 }
 
 async function decodeLatentStep(index, h, w, z) {
   const start = performance.now();
-  if (index === 0) {
-    clearLightTaeState();
-    STATE_NAMES.forEach((name, i) => {
-      const s = 1 << Math.floor(i / 3);
-      const dims = nhwcStates ? [1, h * s, w * s, 256 / s] : [1, 256 / s, h * s, w * s];
-      memory[name] = new ort.Tensor('float16', new Uint16Array(256 * h * w * s), dims);
-    });
-  }
-  const input = new ort.Tensor('float32', z, [1, 16, h, w]);
-  let result;
-  try {
-    result = await session.run({ z: input, ...memory });
-  } finally {
-    input.dispose();
-  }
-  clearLightTaeState();
-  for (const name of STATE_NAMES) {
-    memory[name] = result['new_' + name];
-  }
-
-  const rgb = result.rgb.data;
-  const dims = result.rgb.dims || [];
-  const isNhwcRgba = dims.length === 4 && dims[3] === 4;
-  const isF16Bits = rgb instanceof Uint16Array;
-  const lut = isF16Bits ? getF16ToU8() : null;
+  const { frames } = await supervisor.stepRaw(z, h, w, index);
   const width = w * 8;
   const height = h * 8;
-  const pixels = width * height;
   const bitmaps = [];
-  const startT = index === 0 ? 3 : 0;
-  for (let t = startT; t < 4; t++) {
-    const rgba = new Uint8ClampedArray(pixels * 4);
-    if (isNhwcRgba) {
-      const base = t * pixels * 4;
-      if (isF16Bits) {
-        for (let i = 0; i < pixels * 4; i += 4) {
-          const j = base + i;
-          rgba[i] = lut[rgb[j]];
-          rgba[i + 1] = lut[rgb[j + 1]];
-          rgba[i + 2] = lut[rgb[j + 2]];
-          rgba[i + 3] = 255;
-        }
-      } else {
-        for (let i = 0; i < pixels * 4; i += 4) {
-          const j = base + i;
-          rgba[i] = rgb[j] * 255;
-          rgba[i + 1] = rgb[j + 1] * 255;
-          rgba[i + 2] = rgb[j + 2] * 255;
-          rgba[i + 3] = 255;
-        }
-      }
-    } else if (isF16Bits) {
-      for (let i = 0, j = t * pixels * 3; i < pixels; i++, j++) {
-        rgba[4 * i] = lut[rgb[j]];
-        rgba[4 * i + 1] = lut[rgb[j + pixels]];
-        rgba[4 * i + 2] = lut[rgb[j + 2 * pixels]];
-        rgba[4 * i + 3] = 255;
-      }
-    } else {
-      for (let i = 0, j = t * pixels * 3; i < pixels; i++, j++) {
-        rgba[4 * i] = rgb[j] * 255;
-        rgba[4 * i + 1] = rgb[j + pixels] * 255;
-        rgba[4 * i + 2] = rgb[j + 2 * pixels] * 255;
-        rgba[4 * i + 3] = 255;
-      }
-    }
+  for (const rgba of frames) {
     const imgData = new ImageData(rgba, width, height);
     const bmp = await createImageBitmap(imgData);
     bitmaps.push(bmp);
   }
-  result.rgb.dispose();
   return { bitmaps, decodeMs: performance.now() - start };
 }
 
 async function runClipDecode(msg, ctrl) {
-  const { streamId, rawUrl, modelUrl, slowmo, contrast, warmth } = msg;
+  const { streamId, rawUrl, modelUrl, nativeModelUrl = null, slowmo, contrast, warmth } = msg;
   const wasm = await ensureWasm();
-  await ensureSession(modelUrl);
+  await ensureSession(modelUrl, nativeModelUrl);
   if (ctrl.signal.aborted || activeStreamId !== streamId) return;
 
   const { bytes } = await fetchRawNmrlWithEtag(rawUrl, ctrl.signal);
@@ -287,11 +181,11 @@ async function runClipDecode(msg, ctrl) {
       try {
         stepRes = await decodeLatentStep(idx, header.lat_h, header.lat_w, z);
       } catch (err) {
-        if (gpuActive) {
+        if (supervisor.gpu) {
           // WebGPU device lost: attempt causal replay on WASM execution provider
           self.postMessage({ type: 'reset', streamId });
           try {
-            await startSession(false);
+            await supervisor.fallbackToCpu();
           } catch (wasmErr) {
             self.postMessage({
               type: 'fallback_server',
@@ -345,9 +239,9 @@ async function runClipDecode(msg, ctrl) {
 
   if (hasTransforms) {
     let latents = [...decodeChunks(bytes, wasm, header)];
-    if (slowmo) latents = slerpInterpolate2x(latents);
+    if (slowmo) latents = slerpInterpolate2x(latents, wasm);
     if (Math.abs((contrast ?? 1) - 1) > 1e-4 || Math.abs(warmth ?? 0) > 1e-4) {
-      latents = applyLatentGrade(latents, contrast ?? 1, warmth ?? 0);
+      latents = applyLatentGrade(latents, contrast ?? 1, warmth ?? 0, wasm);
     }
     await synthesizeSequence(latents, latents.length, () => latents);
     return;
@@ -362,9 +256,9 @@ async function runClipDecode(msg, ctrl) {
 }
 
 async function runLiveDecode(msg, ctrl) {
-  const { streamId, url, modelUrl } = msg;
+  const { streamId, url, modelUrl, nativeModelUrl = null } = msg;
   const wasm = await ensureWasm();
-  await ensureSession(modelUrl);
+  await ensureSession(modelUrl, nativeModelUrl);
   if (ctrl.signal.aborted || activeStreamId !== streamId) return;
 
   const resp = await fetch(url, { signal: ctrl.signal });
@@ -399,7 +293,6 @@ async function runLiveDecode(msg, ctrl) {
           liveDecoder = createLiveDecoder(initSlice, wasm);
           chunkIdx = 0;
           liveHistoryLatents.length = 0;
-          clearLightTaeState();
           return true;
         }
 
@@ -437,9 +330,9 @@ async function runLiveDecode(msg, ctrl) {
               stepRes = await decodeLatentStep(chunkIdx, lat_h, lat_w, z);
             } catch (err) {
               closeBitmaps(blockBitmaps);
-              if (gpuActive) {
+              if (supervisor.gpu) {
                 try {
-                  await startSession(false);
+                  await supervisor.fallbackToCpu();
                   // Rebuild causal state on WASM up to current chunk
                   let rebuilt = null;
                   for (let k = 0; k < liveHistoryLatents.length; k++) {

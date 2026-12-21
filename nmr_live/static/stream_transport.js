@@ -82,13 +82,15 @@ function probeClientTransportReadiness() {
     } catch (_) {
       webgpuF16 = false;
     }
-    const [hasWasm, hasOrt, hasOnnx] = await Promise.all([
+    const [hasWasm, hasOrt, hasOnnx, hasInt8] = await Promise.all([
       headOk('/static/nmr_wasm.wasm'),
       headOk('/static/ort/ort.webgpu.min.mjs'),
       headOk('/api/models/lighttae?format=onnx'),
+      webgpuF16 ? headOk('/api/models/lighttae?format=int8') : Promise.resolve(false),
     ]);
     ct.webgpuF16 = webgpuF16;
-    ct.assetsReady = hasWasm && hasOrt && hasOnnx;
+    ct.nativeInt8Ready = !!(webgpuF16 && hasInt8);
+    ct.assetsReady = hasWasm && ((hasOrt && hasOnnx) || ct.nativeInt8Ready);
     ct.ready = ct.wasmSupported && ct.assetsReady;
     ct.backend = ct.ready ? (webgpuF16 ? 'webgpu' : 'wasm') : null;
     ct.probed = true;

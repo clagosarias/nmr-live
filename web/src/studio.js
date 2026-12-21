@@ -1,6 +1,8 @@
 import {MODEL_URL, NATIVE_MODEL_URL} from '../config.js';
 import {display} from './display.js';
 import {benchmarks} from './benchmarks.js';
+import {PROFILES, detectDefaultProfileName} from './profiles.js';
+import {PlaybackFSM} from './playback_fsm.js';
 
 const $ = selector => document.querySelector(selector);
 const text = (selector, value) => { $(selector).textContent = value; };
@@ -11,38 +13,25 @@ const kb = bytes => (bytes/1024).toFixed(1)+' KB';
 const clock = seconds => Math.floor(seconds/60)+':'+String(Math.floor(seconds%60)).padStart(2,'0');
 const now = () => performance.now();
 const demoUrl = name => new URL('./demos/'+name, document.baseURI).href;
-const defaultPhoneMode = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
-  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
-  (typeof navigator.deviceMemory === 'number' && navigator.deviceMemory <= 4);
-let phoneMode = defaultPhoneMode;
+
+const fsm = new PlaybackFSM(detectDefaultProfileName());
 const stage = $('#stage'), poster = $('#poster');
 const canvas = $('canvas');
 let screen = null;
 const worker = new Worker(new URL('./decoder.js', import.meta.url), {type:'module'});
-const demos = new Map(), frames = new Map();
-let active, ready = false, gpuActive = false, inFlight = 0, next = 0, decoded = 0, id = 0, request = 0;
-let streamId = 0, preparedStreamId = 0, availableChunks = 0, totalChunks = 0;
-let playing = true, slow = false, hd = false, position = 0, total = 0;
-let started, shown = -1, lastDraw, fpsSince, displayed, capacity = 16, failure, prebuffered = false;
+const demos = new Map();
+let request = 0;
+let slow = false, hd = false;
+let lastDraw = 0, fpsSince = 0, displayed = 0;
 let rafId = null;
 let pendingRequest = null;
 
-function hasFrame(frame) {
-  return frames.has(frame);
+function postRecycled(buffers) {
+  if (buffers && buffers.length) {
+    worker.postMessage({type: 'recycle', buffers}, buffers);
+  }
 }
-function recycleFrameBuffers(list) {
-  if (!phoneMode || !list.length) return;
-  const bufs = list.map(f => f.buffer).filter(b => b && b.byteLength > 0);
-  if (bufs.length) worker.postMessage({type: 'recycle', buffers: bufs}, bufs);
-}
-function clearFrames() {
-  if (phoneMode && frames.size) recycleFrameBuffers([...frames.values()]);
-  frames.clear();
-}
-function computeCapacity(w, h) {
-  const budget = (phoneMode ? 16 : 192) * 1024 * 1024;
-  return Math.max(phoneMode ? 8 : 12, Math.floor(budget/(w*h*4)));
-}
+
 function ensureScreen() {
   if (!screen) {
     screen = display(canvas);
@@ -64,9 +53,6 @@ function report(err) {
   text('#error', err.message || String(err));
   $('#error').hidden = false;
 }
-function shouldAnimate() {
-  return playing && !!active && preparedStreamId === streamId && !failure && !document.hidden;
-}
 function stopAnimate() {
   if (rafId !== null) {
     cancelAnimationFrame(rafId);
@@ -74,7 +60,7 @@ function stopAnimate() {
   }
 }
 function scheduleAnimate() {
-  if (!shouldAnimate()) {
+  if (!fsm.shouldAnimate(document.hidden)) {
     stopAnimate();
     return;
   }
@@ -83,18 +69,18 @@ function scheduleAnimate() {
   }
 }
 function setPlaying(value) {
-  playing = value;
-  const label = playing ? 'Pause' : 'Play';
+  fsm.setPlaying(value);
+  const label = fsm.playing ? 'Pause' : 'Play';
   $('#play').setAttribute('aria-label', label);
   $('#play').title = label;
-  icon($('#play i'), playing ? 'pause' : 'play');
+  icon($('#play i'), fsm.playing ? 'pause' : 'play');
   fpsSince = lastDraw = now();
   displayed = 0;
-  if (!playing) {
+  if (!fsm.playing) {
     stopAnimate();
     text('#fps', 'Paused');
-    if (shown === position) status('');
-  } else if (active) {
+    if (fsm.shown === fsm.position) status('');
+  } else if (fsm.active) {
     text('#fps', '—');
     scheduleAnimate();
   }
@@ -102,62 +88,51 @@ function setPlaying(value) {
 }
 
 function timeline() {
-  $('#seek').value = position;
-  $('#seek').style.setProperty('--played', (100*position/Math.max(1,total-1))+'%');
-  text('#clock', clock(position/active.fps)+' / '+clock(total/active.fps));
-  text('#counter', (position+1)+' / '+total+' frames');
+  $('#seek').value = fsm.position;
+  $('#seek').style.setProperty('--played', (100*fsm.position/Math.max(1, fsm.total-1))+'%');
+  text('#clock', clock(fsm.position/fsm.active.fps)+' / '+clock(fsm.total/fsm.active.fps));
+  text('#counter', (fsm.position+1)+' / '+fsm.total+' frames');
 }
 
 function draw() {
-  if (!active || !hasFrame(position)) return;
+  if (!fsm.active || !fsm.hasFrame(fsm.position)) return;
   ensureScreen();
-  screen.draw(frames.get(position), active.width, active.height, hd);
+  screen.draw(fsm.getFrame(fsm.position), fsm.active.width, fsm.active.height, hd);
   canvas.hidden = false;
   poster.hidden = true;
-  if (shown === -1) {
-    const ms = now()-started;
+  if (fsm.shown === -1) {
+    const ms = now() - fsm.started;
     text('#ttff', ms < 1000 ? Math.round(ms)+' ms' : (ms/1000).toFixed(2)+' s');
     fpsSince = now();
     displayed = 0;
   }
-  shown = position;
+  fsm.shown = fsm.position;
   lastDraw = now();
   status('');
   timeline();
 }
 
-// Requests are pull-based with 2-deep ping-pong pipelining on WebGPU so step k+1
-// executes on the GPU while step k's async staging readback resolves. A stale
-// completion frees its slot and can never overwrite a new clip or causal state.
+// Requests are pull-based with profile-controlled concurrency (2-deep ping-pong on Desktop,
+// 1-deep on Phone). A stale completion frees its slot and can never overwrite a new clip.
 function pump() {
-  const maxInFlight = (gpuActive && !phoneMode) ? 2 : 1;
-  while (!failure && active && preparedStreamId === streamId && ready &&
-         inFlight < maxInFlight && next < availableChunks) {
-    const firstFrame = next === 0 ? 0 : next*4-3;
-    if (firstFrame > position + (playing ? Math.min(phoneMode ? 8 : 32, Math.max(4, capacity-4)) : 0)) break;
-    const chunkIndex = next++;
-    inFlight++;
-    worker.postMessage({type:'step', id, streamId, index:chunkIndex, h:active.height/8, w:active.width/8});
-  }
-  if (inFlight > 0 && (shown < 0 || !hasFrame(position))) updateProgress();
+  const jobs = fsm.drainPumpRequests();
+  for (const job of jobs) worker.postMessage(job);
+  if (fsm.inFlight > 0 && (fsm.shown < 0 || !fsm.hasFrame(fsm.position))) updateProgress();
 }
+
 worker.onerror = event => {
   status('');
   report(new Error(event.message || 'Decoder worker failed to load'));
 };
 worker.onmessage = ({data}) => {
   if (data.type === 'loading' || data.type === 'ready') {
-    gpuActive = !!data.gpu;
+    fsm.onEngineStatus(data);
     const label = data.gpu
-      ? (data.native ? (phoneMode ? 'WASM · WebGPU INT8 · Phone' : 'WASM · WebGPU INT8') : 'WASM · WebGPU (ORT)')
+      ? (data.native ? (fsm.phoneMode ? 'WASM · WebGPU INT8 · Phone' : 'WASM · WebGPU INT8') : 'WASM · WebGPU (ORT)')
       : 'WASM · CPU Fallback';
     text('#engine', label);
     $('#engine').title = data.detail || '';
-    ready = data.type === 'ready';
-    if (ready) {
-      ensureScreen();
-      if (active) capacity = computeCapacity(active.width, active.height);
-    }
+    if (fsm.ready) ensureScreen();
     pump();
     return;
   }
@@ -167,89 +142,68 @@ worker.onmessage = ({data}) => {
     return;
   }
   if (data.type === 'reset') {
-    ready = false;
-    gpuActive = false;
-    inFlight = 0;
-    id++;
-    next = 0;
-    decoded = 0;
-    clearFrames();
-    shown = -1;
-    prebuffered = false;
+    const {recycled, statusText} = fsm.onWorkerReset(data.reason);
+    postRecycled(recycled);
     ensureScreen();
-    status('Restarting on CPU');
+    status(statusText);
     return;
   }
-  if (inFlight > 0) inFlight--;
-  if (data.type === 'stale') {
+  const res = fsm.onStepResponse(data);
+  postRecycled(res.recycled);
+  if (res.action === 'pump') {
     pump();
     return;
   }
-  if (data.id != null && id !== data.id) return pump();
-  if (data.type === 'error') {
-    failure = data.message;
+  if (res.action === 'error') {
     status('');
     setPlaying(false);
-    report(new Error(failure));
+    report(new Error(res.message));
     return;
   }
-  if (data.frames) {
-    const idx = data.index;
-    const start = idx === 0 ? 0 : idx*4-3;
-    const evicted = [];
-    data.frames.forEach((frame, i) => {
-      if (start+i < total) frames.set(start+i, frame);
-      else evicted.push(frame);
-    });
-    while (frames.size > capacity) {
-      const oldestKey = frames.keys().next().value;
-      const oldest = frames.get(oldestKey);
-      frames.delete(oldestKey);
-      if (oldest) evicted.push(oldest);
-    }
-    if (evicted.length) recycleFrameBuffers(evicted);
-    if (idx + 1 > decoded) decoded = idx + 1;
-  }
   $('#fps').title = 'Last synthesis step · '+data.ms.toFixed(1)+' ms';
-  if (shown !== position) draw();
+  if (res.needsDraw) draw();
   pump();
 };
 worker.postMessage({
   type: 'init',
   url: new URL(MODEL_URL, document.baseURI).href,
   nativeUrl: NATIVE_MODEL_URL ? new URL(NATIVE_MODEL_URL, document.baseURI).href : null,
-  phoneMode,
+  profile: fsm.profile.name,
+  phoneMode: fsm.phoneMode,
 });
 window.addEventListener('pagehide', () => {
-  clearFrames();
+  postRecycled(fsm.clearFrames());
   worker.postMessage({type: 'shutdown'});
 });
 
 function updateProgress() {
-  const chunks = totalChunks || (slow ? 2*active.chunks-1 : active.chunks);
-  const message = decoded >= availableChunks ? 'Receiving stream' : 'Synthesizing · chunk '+(decoded+1)+' / '+chunks;
+  const chunks = fsm.totalChunks || (slow ? 2*fsm.active.chunks-1 : fsm.active.chunks);
+  const message = fsm.decoded >= fsm.availableChunks
+    ? 'Receiving stream'
+    : 'Synthesizing · chunk '+(fsm.decoded+1)+' / '+chunks;
   if ($('#status').hidden || $('#status').textContent !== message) status(message);
 }
 function animate(time) {
   rafId = null;
-  if (!shouldAnimate()) return;
-  const frameMs = 1000/active.fps;
-  if (shown === position && time-lastDraw >= frameMs-1) {
-    if (position === total-1) {
+  if (!fsm.shouldAnimate(document.hidden)) return;
+  const frameMs = 1000/fsm.active.fps;
+  if (fsm.shown === fsm.position && time-lastDraw >= frameMs-1) {
+    if (fsm.position === fsm.total-1) {
       setPlaying(false);
       return;
-    } else if (hasFrame(position+1)) {
-      if (!prebuffered && position === 0 && decoded < Math.min(3, totalChunks || availableChunks)) {
+    } else if (fsm.hasFrame(fsm.position+1)) {
+      if (!fsm.isPrebufferReady()) {
         pump();
       } else {
-        if (!prebuffered) {
-          prebuffered = true;
+        if (!fsm.prebuffered) {
+          fsm.prebuffered = true;
+          fsm.phase = 'playing';
           fpsSince = time;
           displayed = 0;
           lastDraw = time - frameMs;
         }
         const due = lastDraw+frameMs;
-        position++;
+        fsm.position++;
         draw();
         // Snap cadence to `time` after any buffer underrun so the next frame
         // does not fire 16 ms later in a burst.
@@ -267,7 +221,7 @@ function animate(time) {
       pump();
     }
   }
-  if (shouldAnimate()) {
+  if (fsm.shouldAnimate(document.hidden)) {
     rafId = requestAnimationFrame(animate);
   }
 }
@@ -275,8 +229,8 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     stopAnimate();
   } else {
-    if (screen && shown === position && !canvas.hidden) screen.redraw(hd);
-    if (shouldAnimate()) {
+    if (screen && fsm.shown === fsm.position && !canvas.hidden) screen.redraw(hd);
+    if (fsm.shouldAnimate(document.hidden)) {
       fpsSince = lastDraw = now();
       displayed = 0;
       scheduleAnimate();
@@ -284,73 +238,56 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 document.addEventListener('fullscreenchange', () => {
-  if (screen && shown === position && !canvas.hidden) screen.redraw(hd);
+  if (screen && fsm.shown === fsm.position && !canvas.hidden) screen.redraw(hd);
 });
 if (typeof ResizeObserver !== 'undefined') {
   new ResizeObserver(() => {
-    if (screen && shown === position && !canvas.hidden) screen.redraw(hd);
+    if (screen && fsm.shown === fsm.position && !canvas.hidden) screen.redraw(hd);
   }).observe(canvas);
 }
 
 function seek(n) {
-  if (!active || preparedStreamId !== streamId) return;
-  position = Math.min(total-1, Math.max(0, n));
+  const res = fsm.seek(n, now());
+  if (!res.accepted) return;
+  postRecycled(res.recycled);
   timeline();
-  if (hasFrame(position)) {
-    prebuffered = true;
+  if (res.hit) {
     draw();
   } else {
-    if (position < decoded*4-3) {
-      // The requested frame has left the bounded cache. Rebuild from state zero.
-      id++;
-      next = 0;
-      decoded = 0;
-      clearFrames();
-      shown = -1;
-      prebuffered = false;
-      started = now();
-    }
-    status('Seeking · frame '+(position+1));
+    status('Seeking · frame '+(fsm.position+1));
   }
   pump();
 }
-function startPlayback(start, available, expected) {
-  id++;
-  next = decoded = position = 0;
-  started = start;
-  clearFrames();
-  shown = -1;
-  prebuffered = false;
-  failure = null;
-  preparedStreamId = streamId;
-  availableChunks = available;
-  totalChunks = expected;
+function startPlayback(clip, start, available, expected) {
+  const recycled = fsm.startPlayback(clip, {
+    start,
+    available,
+    expected,
+    slow,
+    playing: $('#bench').hidden,
+  });
+  postRecycled(recycled);
   const contrast = +$('#contrast').value, warmth = +$('#warmth').value;
   pressed('#look', contrast !== 1 || warmth !== 0);
-  total = (active.frames-1)*(slow ? 2 : 1)+1;
-  capacity = computeCapacity(active.width, active.height);
-  $('#seek').max = total-1;
+  $('#seek').max = fsm.total-1;
   canvas.hidden = true;
-  poster.hidden = !active.thumbnail;
-  if (active.thumbnail) poster.src = './demos/'+active.thumbnail;
-  stage.style.aspectRatio = active.width+'/'+active.height;
+  poster.hidden = !clip.thumbnail;
+  if (clip.thumbnail) poster.src = './demos/'+clip.thumbnail;
+  stage.style.aspectRatio = clip.width+'/'+clip.height;
   text('#ttff', '—');
   text('#fps', '—');
-  text('#title', active.title);
-  text('#tier', active.quality ? 'NMR2 · Q'+active.quality : 'SLERP');
-  text('#rate', Math.round(active.bytes*8*active.fps/active.frames/1000)+' kbps');
+  text('#title', clip.title);
+  text('#tier', clip.quality ? 'NMR2 · Q'+clip.quality : 'SLERP');
+  text('#rate', Math.round(clip.bytes*8*clip.fps/clip.frames/1000)+' kbps');
   updateResolution();
   timeline();
-  status(ready ? 'Preparing decoder' : 'Loading LightTAE v2');
+  status(fsm.ready ? 'Preparing decoder' : 'Loading LightTAE v2');
   setPlaying($('#bench').hidden);
 }
 function render(start = now()) {
-  if (!active || !active.audit) return;
+  if (!fsm.active || !fsm.active.audit) return;
   const token = ++request;
-  const nextStreamId = ++streamId;
-  preparedStreamId = 0;
-  availableChunks = 0;
-  totalChunks = 0;
+  const nextStreamId = fsm.beginPrepare();
   stopAnimate();
   const contrast = +$('#contrast').value, warmth = +$('#warmth').value;
   pressed('#look', contrast !== 1 || warmth !== 0);
@@ -385,9 +322,8 @@ function enableControls() {
 }
 
 function begin(clip, start, available, expected) {
-  active = clip;
   document.querySelectorAll('.clip').forEach(el => el.setAttribute('aria-pressed', el.dataset.name === clip.name));
-  startPlayback(start, available, expected);
+  startPlayback(clip, start, available, expected);
 }
 
 function handleWorkerRequest(data) {
@@ -395,12 +331,9 @@ function handleWorkerRequest(data) {
   const req = pendingRequest;
   if (data.type === 'load_error') {
     pendingRequest = null;
-    if (active && !active.audit) {
-      id++;
-      preparedStreamId = 0;
-      availableChunks = 0;
-      totalChunks = 0;
-      active = null;
+    const {clearedActive, recycled} = fsm.onLoadError();
+    postRecycled(recycled);
+    if (clearedActive) {
       setPlaying(false);
       status('');
     }
@@ -416,8 +349,8 @@ function handleWorkerRequest(data) {
     return;
   }
   if (data.type === 'chunk') {
-    if (preparedStreamId === data.streamId) {
-      availableChunks = data.availableChunks;
+    if (fsm.preparedStreamId === data.streamId) {
+      fsm.availableChunks = data.availableChunks;
       pump();
     }
     return;
@@ -434,10 +367,10 @@ function handleWorkerRequest(data) {
       $('#from').value = req.info.name;
       choices();
     }
-    if (data.progressive && active && preparedStreamId === data.streamId) {
-      active = clip;
-      availableChunks = data.availableChunks;
-      totalChunks = data.totalChunks;
+    if (data.progressive && fsm.active && fsm.preparedStreamId === data.streamId) {
+      fsm.active = clip;
+      fsm.availableChunks = data.availableChunks;
+      fsm.totalChunks = data.totalChunks;
       pump();
     } else {
       begin(clip, req.start, data.availableChunks, data.totalChunks);
@@ -449,7 +382,7 @@ function handleWorkerRequest(data) {
   }
   if (data.type === 'prepared') {
     pendingRequest = null;
-    startPlayback(req.start, data.availableChunks, data.totalChunks);
+    startPlayback(fsm.active, req.start, data.availableChunks, data.totalChunks);
     return;
   }
   if (data.type === 'morphed') {
@@ -465,7 +398,7 @@ function handleWorkerRequest(data) {
 
 function select(info, start = now()) {
   const token = ++request;
-  const nextStreamId = ++streamId;
+  const nextStreamId = ++fsm.streamId;
   clearTimeout(timer);
   $('#error').hidden = true;
   const contrast = +$('#contrast').value, warmth = +$('#warmth').value;
@@ -514,7 +447,7 @@ function choices() {
 }
 $('#from').onchange = $('#to').onchange = choices;
 $('#blend').onclick = () => {
-  const token = ++request, nextStreamId = ++streamId, start = now();
+  const token = ++request, nextStreamId = ++fsm.streamId, start = now();
   clearTimeout(timer);
   $('#error').hidden = true;
   const k = +$('#length').value;
@@ -537,9 +470,9 @@ $('#blend').onclick = () => {
 };
 
 function toggle() {
-  if (failure && active) return render();
-  if (!playing && position === total-1) seek(0);
-  setPlaying(!playing);
+  if (fsm.failure && fsm.active) return render();
+  if (!fsm.playing && fsm.position === fsm.total-1) seek(0);
+  setPlaying(!fsm.playing);
 }
 $('#play').onclick = toggle;
 $('#restart').onclick = () => { seek(0); setPlaying(true); };
@@ -548,7 +481,7 @@ $('#full').onclick = () => document.fullscreenElement ? document.exitFullscreen(
 $('#full').hidden = !document.fullscreenEnabled;
 $('#slow').onclick = () => { slow = !slow; pressed('#slow',slow); render(); };
 function updateResolution() {
-  if (active) text('#resolution', active.width*(hd?2:1)+' × '+active.height*(hd?2:1));
+  if (fsm.active) text('#resolution', fsm.active.width*(hd?2:1)+' × '+fsm.active.height*(hd?2:1));
 }
 $('#hd').onclick = () => {
   hd = !hd;
@@ -557,26 +490,18 @@ $('#hd').onclick = () => {
   draw();
 };
 if ($('#phone')) {
-  pressed('#phone', phoneMode);
+  pressed('#phone', fsm.phoneMode);
   $('#phone').onclick = () => {
-    phoneMode = !phoneMode;
-    pressed('#phone', phoneMode);
-    if (phoneMode && hd) {
+    const nextProfile = fsm.phoneMode ? PROFILES.desktop : PROFILES.phone;
+    pressed('#phone', nextProfile.phoneMode);
+    if (nextProfile.phoneMode && hd) {
       hd = false;
       pressed('#hd', false);
       updateResolution();
     }
-    ready = false;
-    inFlight = 0;
-    id++;
-    next = 0;
-    decoded = 0;
-    clearFrames();
-    shown = -1;
-    prebuffered = false;
-    if (active) capacity = computeCapacity(active.width, active.height);
-    status(phoneMode ? 'Switching to Phone mode' : 'Switching to Desktop mode');
-    worker.postMessage({type: 'setPhoneMode', phoneMode});
+    postRecycled(fsm.setProfile(nextProfile));
+    status(nextProfile.phoneMode ? 'Switching to Phone mode' : 'Switching to Desktop mode');
+    worker.postMessage({type: 'setProfile', profile: nextProfile.name, phoneMode: nextProfile.phoneMode});
   };
 }
 function showLook(open) {
@@ -613,7 +538,7 @@ function tab(name) {
   $('#morph').hidden = name !== 'morph';
   if (name === 'bench') {
     setPlaying(false);
-    benchmarks(active?.name).catch(report);
+    benchmarks(fsm.active?.name).catch(report);
   }
 }
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => tab(b.dataset.tab));

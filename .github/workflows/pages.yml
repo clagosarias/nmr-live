@@ -37,6 +37,8 @@ jobs:
       - name: Build and verify NMR2
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          node web/lint_wgsl.mjs
+          node web/test_runtime.mjs
           web/build_site.sh
           node web/test_wasm_parity.mjs
           test -f site/index.html

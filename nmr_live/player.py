@@ -93,6 +93,10 @@ def _resolve_static_asset(rel: str) -> Path | None:
         fallbacks.append((PKG_ROOT / "site", rel))
     elif rel == "nmr2_unpacker.js":
         fallbacks.append((PKG_ROOT / "web" / "src", rel))
+    elif rel.startswith("client-core/"):
+        sub = rel[len("client-core/") :]
+        fallbacks.append((PKG_ROOT / "web" / "src", sub))
+        fallbacks.append((PKG_ROOT / "site" / "src", sub))
     elif rel.startswith("ort/"):
         sub = rel[len("ort/") :]
         fallbacks.append((PKG_ROOT / "web" / "node_modules" / "onnxruntime-web" / "dist", sub))
@@ -637,15 +641,17 @@ def serve_player(
 
             if parsed.path == "/api/models/lighttae":
                 fmt_req = (qs.get("format", ["ohwi"])[0] or "ohwi").strip().lower()
-                if fmt_req not in ("ohwi", "onnx"):
+                if fmt_req not in ("ohwi", "onnx", "int8"):
                     self._send_json_error(
-                        "Unsupported model format; expected 'ohwi' or 'onnx'",
+                        "Unsupported model format; expected 'ohwi', 'onnx', or 'int8'",
                         status=400,
                     )
                     return
                 try:
                     if fmt_req == "onnx":
                         payload, etag = state.get_lighttae_onnx_payload()
+                    elif fmt_req == "int8":
+                        payload, etag = state.get_lighttae_int8_payload()
                     else:
                         payload, etag = state.get_lighttae_weights_payload()
                 except FileNotFoundError as exc:

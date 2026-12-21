@@ -946,6 +946,10 @@ export async function resolve(specifier, context, nextResolve) {
   if (specifier === '/static/stream_framing.js') {
     return { url: new URL('./stream_framing.js', context.parentURL).href, shortCircuit: true };
   }
+  if (specifier.startsWith('/static/client-core/')) {
+    const rel = specifier.slice('/static/client-core/'.length);
+    return { url: new URL('../../web/src/' + rel, context.parentURL).href, shortCircuit: true };
+  }
   if (
     specifier === '/static/nmr_wasm.js' ||
     specifier === '/static/nmr2_unpacker.js' ||

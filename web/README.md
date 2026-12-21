@@ -36,6 +36,7 @@ Open **http://127.0.0.1:8790/** in Chrome, Edge, or another WebGPU-capable brows
 
 ## Browser Architecture & Capabilities
 
+- **Modular Client Runtime:** Runtime memory budgets and execution limits live in one shared profile module ([profiles.js](./src/profiles.js)); playback state and frame ring recycling live in [playback_fsm.js](./src/playback_fsm.js); and the worker splits latent storage ([latent_store.js](./src/latent_store.js)) from synthesis backends ([backends/supervisor.js](./src/backends/supervisor.js)) with a single `LightTAE v2` graph and pluggable Desktop/Phone execution policies in [lighttae_webgpu.js](./src/lighttae_webgpu.js) (hot-swappable with zero weight reload). The local Studio Player also consumes this shared `client-core/` runtime.
 - **Bespoke Native WebGPU + Lazy Fallback:** The top bar displays the active backend (`WASM · WebGPU INT8`, `WASM · WebGPU INT8 · Phone`, `WASM · WebGPU (ORT)`, or `WASM · CPU Fallback`). Native WebGPU requires an adapter with `shader-f16` and downloads only the `10.3 MB` `INT8` bundle; unsupported devices or init errors lazy-load ONNX Runtime Web (JSPI build when `WebAssembly.Suspending` is available, lightweight `ort.wasm.min.mjs` for CPU-only fallback). A lost GPU device resets the nine causal decoder states and replays from chunk 0 (in Phone mode, retrying native WebGPU once before falling back to CPU).
 - **Portable C99 → WASM SIMD128 Codec:** NMR2 compiles eight C translation units from the native codec (`nmr_pool_tables.c`, `rans_entropy.c`, `rans_streams.c`, `nmr_decoder.c`, `rans_v3.c`, `dct_rdoq.c`, `mc_reconstruct.c`, and `klt_c99.c` with `-DNMR_DECODER_ONLY=1`), running single-threaded with SIMD128 and no pthread pool (8 MiB initial heap). Chunks stream into the unpacker as they arrive, and the wire audit drawer accounts incrementally for 100% of actual chunk lengths and tags (including both inputs during a morph).
 - **Single-Thread Worker (Zero COOP/COEP):** All unpacking, latent editing, and WebGPU/fallback inference run in a dedicated module worker with no `SharedArrayBuffer` requirement, so the site hosts cleanly on GitHub Pages without COOP/COEP headers.
@@ -54,6 +55,8 @@ Open **http://127.0.0.1:8790/** in Chrome, Edge, or another WebGPU-capable brows
 
 ```sh
 .venv/bin/python -m pytest tests -q
+node web/lint_wgsl.mjs
+node web/test_runtime.mjs
 web/build_wasm.sh
 node web/test_wasm_parity.mjs
 .venv/bin/python scripts/export_lighttae_onnx.py --verify
@@ -62,6 +65,8 @@ node web/test_wasm_parity.mjs
 .venv/bin/python web/test_site.py
 ```
 
+- `node web/lint_wgsl.mjs` checks all WGSL shaders for WebKit/Safari portability rules (e.g., `enable f16;`, no dynamic vector indexing or runtime indexing into immutable `let` arrays).
+- `node web/test_runtime.mjs` verifies `RuntimeProfile`, `ExecutionPolicy`, `PlaybackFSM`, and `BackendSupervisor` fallback/retry/hot-swap invariants without requiring GPU hardware.
 - `node web/test_wasm_parity.mjs` compares every unpacked `CHW` float against Python across all six shipped demos, a legacy v2 rANS stream, and a live-packed v3 sequence with adaptive KLT refreshes, LDP QP, quarter-pel MVs, and OBMC, plus fragmented reads and both JS and WASM SIMD128 latent edits.
 - `scripts/export_lighttae_onnx.py --verify` and `scripts/export_lighttae_int8.py --verify` (Apple Silicon) check all displayed RGB frames against native MLX (`~59.8 dB` FP16 ONNX, `~49.3 dB` per-channel INT8 parity).
 - Optional real-Metal WebGPU verification (Node 25 + preview server on port 8790):
