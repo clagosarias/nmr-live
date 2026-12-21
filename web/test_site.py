@@ -5,8 +5,9 @@ from urllib.request import urlopen
 
 site = Path(__file__).resolve().parents[1] / "site"
 files = [p for p in site.rglob("*") if p.is_file()]
-expected = {"index.html", "nmr_wasm.wasm", "lighttae_v2_fp16.onnx", "demos/benchmarks.json",
-            "demos/manifest.json", "config.js", "src/benchmarks_core.js", "src/studio.js"}
+expected = {"index.html", "nmr_wasm.wasm", "lighttae_v2_fp16.onnx", "lighttae_v2_int8.bin",
+            "demos/benchmarks.json", "demos/manifest.json", "config.js",
+            "src/benchmarks_core.js", "src/studio.js", "src/lighttae_webgpu.js"}
 for path in (site.parent / "assets/demos").glob("*.nmrl"):
     expected.update(["demos/" + path.name, "demos/" + path.stem + ".jpg"])
 assert not expected.difference(p.relative_to(site).as_posix() for p in files)
@@ -19,6 +20,6 @@ for path in files:
             assert "javascript" in r.headers.get_content_type(), name
         if path.suffix == ".wasm":
             assert r.headers.get_content_type() == "application/wasm", name
-        if path.suffix in (".wasm", ".onnx"):
+        if path.suffix in (".wasm", ".onnx", ".bin"):
             print(f"{name}: {path.stat().st_size:,} bytes")
 print(f"{len(files)} files match HTTP 200 responses. Total {sum(p.stat().st_size for p in files):,} bytes")

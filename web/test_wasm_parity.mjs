@@ -62,6 +62,9 @@ try {
       compare('slow', slerpInterpolate2x(chunks));
       compare('look', applyLatentGrade(chunks, 1.2, -.5));
       compare('blend', morphLatentStreams(chunks.slice(0,8), chunks.slice(8), 3).slice(5,8));
+      compare('slow', slerpInterpolate2x(chunks, wasm));
+      compare('look', applyLatentGrade(chunks, 1.2, -.5, wasm));
+      compare('blend', morphLatentStreams(chunks.slice(0,8), chunks.slice(8), 3, wasm).slice(5,8));
     }
   }
   console.log('Mean warmed unpack', (total/count).toFixed(3), 'ms/chunk');
