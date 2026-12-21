@@ -798,6 +798,11 @@ def test_static_wasm_mjs_mime_types_and_lighttae_onnx_format(tmp_path, monkeypat
     fake_onnx_path.write_bytes(fake_onnx_bytes)
     expected_onnx_etag = f'"{hashlib.sha256(fake_onnx_bytes).hexdigest()[:32]}"'
 
+    fake_int8_bytes = b"INT8-FAKE-LIGHTTAE-BUNDLE-PAYLOAD"
+    fake_int8_path = tmp_path / "lighttae_v2_int8.bin"
+    fake_int8_path.write_bytes(fake_int8_bytes)
+    expected_int8_etag = f'"{hashlib.sha256(fake_int8_bytes).hexdigest()[:32]}"'
+
     fake_ohwi_bytes = b"OHWI-FAKE-LIGHTTAE-WEIGHTS"
     expected_ohwi_etag = f'"{player_mod.LIGHTTAEW2_1_V2_SHA256[:32]}"'
 
@@ -811,6 +816,7 @@ def test_static_wasm_mjs_mime_types_and_lighttae_onnx_format(tmp_path, monkeypat
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             self.lighttae_onnx_path = fake_onnx_path
+            self.lighttae_int8_path = fake_int8_path
             self.lighttae_weights_cache = (fake_ohwi_bytes, expected_ohwi_etag)
             captured_states.append(self)
 
@@ -838,6 +844,11 @@ def test_static_wasm_mjs_mime_types_and_lighttae_onnx_format(tmp_path, monkeypat
         assert st == 200
         assert hdrs["content-type"] == "application/wasm"
         assert body == b""
+
+        st, hdrs, body = _req("GET", "/static/client-core/profiles.js")
+        assert st == 200
+        assert hdrs["content-type"] == "application/javascript; charset=utf-8"
+        assert b"PROFILES" in body
 
         # Path traversal is rejected
         st, _, _ = _req("GET", "/static/../outside.wasm")
@@ -867,6 +878,19 @@ def test_static_wasm_mjs_mime_types_and_lighttae_onnx_format(tmp_path, monkeypat
         )
         assert st_304 == 304
         assert body_304 == b""
+
+        # 3b. /api/models/lighttae?format=int8 returns INT8 bundle + ETag + 304 support
+        st_i8, hdrs_i8, body_i8 = _req("GET", "/api/models/lighttae?format=int8")
+        assert st_i8 == 200
+        assert body_i8 == fake_int8_bytes
+        assert hdrs_i8["etag"] == expected_int8_etag
+        assert "immutable" in hdrs_i8["cache-control"]
+
+        st_i8_304, _, body_i8_304 = _req(
+            "GET", "/api/models/lighttae?format=int8", {"If-None-Match": expected_int8_etag}
+        )
+        assert st_i8_304 == 304
+        assert body_i8_304 == b""
 
         # 4. Invalid format returns 400
         st_bad, _, body_bad = _req("GET", "/api/models/lighttae?format=invalid")

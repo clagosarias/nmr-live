@@ -1,10 +1,11 @@
 // Bespoke native WebGPU LightTAE v2 causal decoder engine.
-// Eliminates the 27 MB ONNX Runtime WASM dependency on WebGPU devices, uses
-// per-channel INT8 weights (~10.3 MB) with WGSL unpack4x8snorm, Winograd
-// F(2x2, 3x3) on all 27 MemBlock convolutions, zero-copy dual-input MemBlocks
-// (0 Concat / 0 Split / 0 standalone Add/ReLU), fused polyphase 2x2 scatter
-// upsampling, direct pack4x8unorm RGBA8 final output, single GPUCommandEncoder
-// submission, and ping-pong async staging readback.
+// Layered architecture (P1):
+//   1. LightTaeDeviceResources (immutable per GPUDevice: INT8->Winograd U weights + 8 pipelines)
+//   2. Single LightTaeGraph pass emitter (one source of truth for Stem -> S0 -> S1 -> S2 -> Tail)
+//   3. Pluggable ExecutionPolicy (DesktopPolicy: 1 submit + 2-deep ping-pong;
+//      PhonePolicy: chunked fences + 1-frame ephemeral staging) — swappable with zero reload!
+
+import {resolveProfile} from './profiles.js';
 
 const BUF_USAGE = typeof GPUBufferUsage !== 'undefined'
   ? GPUBufferUsage
@@ -833,13 +834,24 @@ fn csFinalRgba8(
 }
 `;
 
+export const WGSL_SHADERS = Object.freeze({
+  WINO_FILTER_WGSL,
+  PREP_LATENT_WGSL,
+  STEM_CONV_WGSL,
+  WINO_IN_WGSL,
+  WINO_GEMM_WGSL,
+  WINO_OUT_WGSL,
+  POLYPHASE_UPSAMPLE_WGSL,
+  FINAL_RGBA8_WGSL,
+});
+
 function destroySafe(res) {
   if (res && typeof res.destroy === 'function') {
     try { res.destroy(); } catch {}
   }
 }
 
-function parseInt8Bundle(arrayBuffer) {
+export function parseInt8Bundle(arrayBuffer) {
   const bytes = new Uint8Array(arrayBuffer);
   if (bytes.byteLength < 8) throw Error('Invalid LightTAE INT8 bundle');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -853,55 +865,18 @@ function parseInt8Bundle(arrayBuffer) {
   return {manifest, bytes, base};
 }
 
-export class LightTaeWebGpuEngine {
-  constructor(device, manifest, weights, pipelines, layouts, {phoneMode = false, lowMemory = false} = {}) {
+// Layer 1: Immutable GPU weights + compiled pipelines. Survives Desktop <-> Phone toggles!
+export class LightTaeDeviceResources {
+  constructor(device, manifest, weights, pipelines, layouts) {
     this.device = device;
     this.manifest = manifest;
-    this.weights = weights; // map of GPU buffers (winoU, bias, polyQ/scale, stem, final)
+    this.weights = weights;
     this.pipelines = pipelines;
     this.layouts = layouts;
-    this.phoneMode = !!(phoneMode || lowMemory);
-
-    this.uniformCpu = new Uint32Array((MAX_UNIFORM_SLOTS * UNIFORM_STRIDE) / 4);
-    this.uniformF32 = new Float32Array(this.uniformCpu.buffer);
-    this.uniformBuf = device.createBuffer({
-      size: MAX_UNIFORM_SLOTS * UNIFORM_STRIDE,
-      usage: BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST,
-    });
-
-    this.h = 0;
-    this.w = 0;
-    this.mem = []; // 9 causal state buffers (swapped zero-copy!)
-    this.acts = null; // reusable activation & Winograd workspace buffers
-    this.zUploadBuf = null;
-    this.zUploadBytes = 0;
-
-    // Persistent BindGroup cache (eliminates ~116 new GPUBindGroup/chunk in WebKit GPUProcess)
-    this._bufIds = new WeakMap();
-    this._nextBufId = 1;
-    this._bgCache = new Map();
-
-    // Desktop uses 2 ping-pong slots for 2-deep async readback; Phone Mode uses 1 single-frame
-    // output buffer + ephemeral staging buffer destroyed immediately after unmap().
-    const numSlots = this.phoneMode ? 1 : 2;
-    this.slots = Array.from({length: numSlots}, () => ({
-      rgbaBuf: null, stagingBuf: null, byteSize: 0, busy: Promise.resolve(),
-    }));
-    this.nextSlot = 0;
-    this.encodeChain = Promise.resolve();
     this.destroyed = false;
   }
 
-  _bufId(buf) {
-    let id = this._bufIds.get(buf);
-    if (!id) {
-      id = this._nextBufId++;
-      this._bufIds.set(buf, id);
-    }
-    return id;
-  }
-
-  static async create(device, arrayBuffer, options = {}) {
+  static async create(device, arrayBuffer) {
     const {manifest, bytes, base} = parseInt8Bundle(arrayBuffer);
     const hasErrorScope = typeof device.pushErrorScope === 'function';
     if (hasErrorScope) device.pushErrorScope('validation');
@@ -953,22 +928,19 @@ export class LightTaeWebGpuEngine {
     const weights = {};
     const tempBuffers = [];
 
-    // Stem (decoder.1)
     weights['1.q'] = uploadTensor('1.q').buf;
     weights['1.scale'] = uploadTensor('1.scale').buf;
     weights['1.bias'] = uploadTensor('1.bias').buf;
 
-    // Polyphase upsamplers (INT8 stays compact on GPU, unpacked via unpack4x8snorm)
     for (const name of ['up_7_8', 'up_13_14', 'up_19_20']) {
       weights[name + '.q'] = uploadTensor(name + '.q').buf;
       weights[name + '.scale'] = uploadTensor(name + '.scale').buf;
     }
 
-    // Final layer (decoder.22, FP16)
     weights['22.weight'] = uploadTensor('22.weight').buf;
     weights['22.bias'] = uploadTensor('22.bias').buf;
 
-    // Transform all 27 MemBlock 3x3 INT8 weights -> FP16 Winograd [16, Co, Ci] on GPU once
+    // Transform all 27 MemBlock 3x3 INT8 weights -> FP16 Winograd [16, Co, Ci] on GPU once.
     const enc = device.createCommandEncoder();
     for (const idx of MEMBLOCK_IDS) {
       for (const sub of ['0', '2', '4']) {
@@ -1021,7 +993,130 @@ export class LightTaeWebGpuEngine {
       }
     }
 
-    return new LightTaeWebGpuEngine(device, manifest, weights, pipelines, layouts, options);
+    return new LightTaeDeviceResources(device, manifest, weights, pipelines, layouts);
+  }
+
+  destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    for (const buf of Object.values(this.weights)) destroySafe(buf);
+    this.weights = {};
+  }
+}
+
+// Layer 3: Pluggable Execution Policy (Desktop 1-submit ping-pong vs Phone chunked ephemeral staging)
+export function createExecutionPolicy(profile) {
+  const resolved = resolveProfile(profile);
+  return {
+    profile: resolved,
+    name: resolved.name,
+    numSlots: resolved.numOutputSlots,
+    winoWorkspaceBytes: resolved.winoWorkspaceBytes,
+    persistentStaging: !resolved.ephemeralStaging,
+    chunkedSubmit: resolved.chunkedSubmit,
+    readbackPerFrame: resolved.ephemeralStaging,
+    shouldFlushCheckpoint(kind) {
+      return resolved.chunkedSubmit && (kind === 'stage0' || kind === 'stage1' || kind === 'stage2_block');
+    },
+    outputBufferBytes(pixels) {
+      // Desktop allocates 4 frames upfront so chunk 0 never triggers a resize on chunk 2.
+      // Phone mode allocates 1 single-frame RGBA8 output buffer (1.52 MiB instead of 6.1 MiB).
+      return (resolved.ephemeralStaging ? 1 : 4) * pixels * 4;
+    },
+  };
+}
+
+// Layer 2: Single LightTAE v2 Graph Emitter driven by an active ExecutionPolicy.
+export class LightTaeWebGpuEngine {
+  constructor(resources, options = {}) {
+    this.resources = resources;
+    this.device = resources.device;
+    this.manifest = resources.manifest;
+    this.weights = resources.weights;
+    this.pipelines = resources.pipelines;
+    this.layouts = resources.layouts;
+
+    this.profile = resolveProfile(options.profile ?? options);
+    this.policy = createExecutionPolicy(this.profile);
+    this.phoneMode = this.profile.phoneMode;
+
+    this.uniformCpu = new Uint32Array((MAX_UNIFORM_SLOTS * UNIFORM_STRIDE) / 4);
+    this.uniformF32 = new Float32Array(this.uniformCpu.buffer);
+    this.uniformBuf = this.device.createBuffer({
+      size: MAX_UNIFORM_SLOTS * UNIFORM_STRIDE,
+      usage: BUF_USAGE.UNIFORM | BUF_USAGE.COPY_DST,
+    });
+
+    this.h = 0;
+    this.w = 0;
+    this.mem = []; // 9 causal state buffers (swapped zero-copy!)
+    this.acts = null; // reusable activation & Winograd workspace buffers
+    this.zUploadBuf = null;
+    this.zUploadBytes = 0;
+
+    // Persistent BindGroup cache (eliminates ~116 new GPUBindGroup/chunk in WebKit GPUProcess)
+    this._bufIds = new WeakMap();
+    this._nextBufId = 1;
+    this._bgCache = new Map();
+
+    this.slots = this._makeSlots(this.policy.numSlots);
+    this.nextSlot = 0;
+    this.encodeChain = Promise.resolve();
+    this.destroyed = false;
+  }
+
+  _makeSlots(count) {
+    return Array.from({length: count}, () => ({
+      rgbaBuf: null, stagingBuf: null, byteSize: 0, busy: Promise.resolve(),
+    }));
+  }
+
+  _destroySlots() {
+    this._bgCache.clear();
+    for (const s of this.slots) {
+      destroySafe(s.rgbaBuf);
+      destroySafe(s.stagingBuf);
+      s.rgbaBuf = null;
+      s.stagingBuf = null;
+      s.byteSize = 0;
+      s.busy = Promise.resolve();
+    }
+  }
+
+  _bufId(buf) {
+    let id = this._bufIds.get(buf);
+    if (!id) {
+      id = this._nextBufId++;
+      this._bufIds.set(buf, id);
+    }
+    return id;
+  }
+
+  static async create(device, arrayBuffer, options = {}) {
+    const resources = await LightTaeDeviceResources.create(device, arrayBuffer);
+    return new LightTaeWebGpuEngine(resources, options);
+  }
+
+  // Hot-swap Desktop <-> Phone execution policy with ZERO weight reload or shader recompile!
+  async setProfile(nextProfile) {
+    const resolved = resolveProfile(nextProfile);
+    if (resolved.name === this.profile.name) return false;
+    const swapTask = this.encodeChain.then(async () => {
+      if (this.destroyed) return false;
+      await Promise.all(this.slots.map(s => s.busy));
+      if (this.destroyed) return false;
+      this.profile = resolved;
+      this.policy = createExecutionPolicy(resolved);
+      this.phoneMode = resolved.phoneMode;
+      this._destroySlots();
+      this.slots = this._makeSlots(this.policy.numSlots);
+      this.nextSlot = 0;
+      // Reallocate activation workspace only so winoV/winoM match the new profile budget.
+      this._clearActivations();
+      return true;
+    });
+    this.encodeChain = swapTask.then(() => {}, () => {});
+    return swapTask;
   }
 
   _clearActivations() {
@@ -1062,11 +1157,9 @@ export class LightTaeWebGpuEngine {
       mk(s2Bytes), mk(s2Bytes), mk(s2Bytes),
     ];
 
-    // Winograd strip workspace (also reused as row-strip tail buffer for up_19_20 -> dec_22!).
-    // Phone Mode uses 24 MiB (keeps Winograd pass count low while staying compact); Desktop uses 32 MiB.
-    const targetWino = this.phoneMode ? 24 * 1024 * 1024 : 32 * 1024 * 1024;
+    // Winograd strip workspace (also reused as row-strip tail buffer for up_19_20 -> dec_22).
     const minTailStrip = (8 * w) * 64 * 2 * 12; // >= 12 full-res rows (4 input rows + 2 halo rows)
-    const winoCap = Math.min(Math.max(targetWino, minTailStrip), Math.floor(maxBind / 2));
+    const winoCap = Math.min(Math.max(this.policy.winoWorkspaceBytes, minTailStrip), Math.floor(maxBind / 2));
     this.winoMaxBytes = winoCap;
 
     // Shared ephemeral scratch buffers across stages 0/1/2 (never live simultaneously).
@@ -1087,7 +1180,7 @@ export class LightTaeWebGpuEngine {
     this.zUploadBuf = mk(this.zUploadBytes);
   }
 
-  _ensureSlotBuffers(slot, byteLength, createStaging = true) {
+  _ensureSlotBuffers(slot, byteLength, createStaging) {
     const s = this.slots[slot];
     if (!s.rgbaBuf || s.byteSize < byteLength || (createStaging && !s.stagingBuf)) {
       this._bgCache.clear();
@@ -1108,24 +1201,20 @@ export class LightTaeWebGpuEngine {
   }
 
   async submitStep(latent, h, w, index, recyclePool = null) {
-    const slot = this.nextSlot;
-    this.nextSlot = (this.nextSlot + 1) % this.slots.length;
     // Serialize encoding & causal state updates strictly in submission order.
-    // On Desktop (!phoneMode), release encodeChain before mapAsync so step k+1 pipelines 2-deep.
-    // On Phone Mode, run chunked GPU submissions + per-frame ephemeral staging readback.
+    // On Desktop (!chunkedSubmit), release encodeChain before mapAsync so step k+1 pipelines 2-deep.
+    // On Phone (chunkedSubmit), run chunked submits + per-frame ephemeral staging readback.
     const submitTask = this.encodeChain.then(async () => {
       if (this.destroyed) throw Error('LightTaeWebGpuEngine destroyed');
+      const slot = this.nextSlot;
+      this.nextSlot = (this.nextSlot + 1) % this.slots.length;
       await this.slots[slot].busy;
       if (this.destroyed) throw Error('LightTaeWebGpuEngine destroyed');
-      if (this.phoneMode) {
-        const frames = await this._runStepPhoneMode(latent, h, w, index, slot, recyclePool);
-        return Promise.resolve(frames);
-      }
-      return this._encodeAndSubmit(latent, h, w, index, slot, recyclePool);
+      return this._runGraph(latent, h, w, index, slot, recyclePool);
     });
     this.encodeChain = submitTask.then(() => {}, () => {});
-    const readPromise = submitTask.then(rp => rp);
-    return readPromise;
+    // When Desktop returns {readPromise}, unwrap it outside encodeChain so step k+1 encodes concurrently!
+    return submitTask.then(res => (res && res.readPromise ? res.readPromise : res));
   }
 
   _acquireFrameBuffer(frameBytes, recyclePool) {
@@ -1140,41 +1229,37 @@ export class LightTaeWebGpuEngine {
     return new Uint8ClampedArray(frameBytes);
   }
 
-  _makeHelpers(slot) {
-    const d = this.device;
+  _getBindGroup(tag, layout, entries) {
     const uEntry = {binding: 0, resource: {buffer: this.uniformBuf, size: UNIFORM_STRIDE}};
-    const getBg = (tag, layout, entries) => {
-      let key = tag;
-      for (let i = 0; i < entries.length; i++) {
-        const res = entries[i].resource;
-        key += ':' + this._bufId(res.buffer);
-        if (res.offset) key += '@' + res.offset;
-        if (res.size) key += '#' + res.size;
-      }
-      let bg = this._bgCache.get(key);
-      if (!bg) {
-        bg = d.createBindGroup({layout, entries: [uEntry, ...entries]});
-        this._bgCache.set(key, bg);
-      }
-      return bg;
-    };
-    return {d, uEntry, getBg};
+    let key = tag;
+    for (let i = 0; i < entries.length; i++) {
+      const res = entries[i].resource;
+      key += ':' + this._bufId(res.buffer);
+      if (res.offset) key += '@' + res.offset;
+      if (res.size) key += '#' + res.size;
+    }
+    let bg = this._bgCache.get(key);
+    if (!bg) {
+      bg = this.device.createBindGroup({layout, entries: [uEntry, ...entries]});
+      this._bgCache.set(key, bg);
+    }
+    return bg;
   }
 
-  async _runStepPhoneMode(latent, h, w, index, slot, recyclePool) {
-    // Phone Mode: break the chunk into short command buffers (~20-45 compute passes each)
-    // synchronized via onSubmittedWorkDone(), and read back 1 frame (1.52 MiB) at a time
-    // into an ephemeral staging buffer destroyed immediately after unmap() to prevent
-    // iOS Safari WebKit GPUProcess IPC/mapAsync memory accumulation and watchdog resets.
+  // Single Source of Truth for the LightTAE v2 causal neural graph.
+  // ExecutionPolicy controls checkpoint flushing and single-frame vs ping-pong readback.
+  async _runGraph(latent, h, w, index, slot, recyclePool) {
+    const policy = this.policy;
     this._ensureShape(h, w);
 
+    const nFrames = index === 0 ? 1 : 4;
     const width = w * 8, height = h * 8;
     const pixels = width * height;
     const frameBytes = pixels * 4;
-    // Only 1 frame RGBA8 output buffer on GPU (1.52 MiB instead of 6.1 MiB)
-    this._ensureSlotBuffers(slot, frameBytes, false);
+    const totalBytes = nFrames * frameBytes;
+    this._ensureSlotBuffers(slot, policy.outputBufferBytes(pixels), policy.persistentStaging);
 
-    const {d, getBg} = this._makeHelpers(slot);
+    const d = this.device;
     const uCpu = this.uniformCpu;
     const uF32 = this.uniformF32;
 
@@ -1186,15 +1271,25 @@ export class LightTaeWebGpuEngine {
       for (let i = 0; i < vals.length; i++) uCpu[off + i] = vals[i];
       return idx * UNIFORM_STRIDE;
     };
-    const flush = async () => {
+    const flushEncoder = (waitDone) => {
       if (uSlot > 0) {
         d.queue.writeBuffer(this.uniformBuf, 0, uCpu, 0, (uSlot * UNIFORM_STRIDE) >>> 2);
       }
       d.queue.submit([enc.finish()]);
-      await d.queue.onSubmittedWorkDone();
-      if (this.destroyed) throw Error('LightTaeWebGpuEngine destroyed');
-      enc = d.createCommandEncoder();
       uSlot = 0;
+      if (waitDone) {
+        return d.queue.onSubmittedWorkDone().then(() => {
+          if (this.destroyed) throw Error('LightTaeWebGpuEngine destroyed');
+          enc = d.createCommandEncoder();
+        });
+      }
+      enc = d.createCommandEncoder();
+      return null;
+    };
+    const checkpoint = async (kind) => {
+      if (policy.shouldFlushCheckpoint(kind)) {
+        await flushEncoder(true);
+      }
     };
 
     if (index === 0) {
@@ -1211,7 +1306,7 @@ export class LightTaeWebGpuEngine {
         uF32[off + 4 + i] = mean[i];
         uF32[off + 20 + i] = std[i];
       }
-      const pBg = getBg('prep', this.layouts.prep, [
+      const pBg = this._getBindGroup('prep', this.layouts.prep, [
         {binding: 1, resource: {buffer: this.zUploadBuf}},
         {binding: 2, resource: {buffer: this.acts.x0}},
       ]);
@@ -1222,7 +1317,7 @@ export class LightTaeWebGpuEngine {
       pass.end();
 
       const uOff = allocUniformU32([h, w, 64, 0]);
-      const sBg = getBg('stem', this.layouts.stem, [
+      const sBg = this._getBindGroup('stem', this.layouts.stem, [
         {binding: 1, resource: {buffer: this.acts.x0}},
         {binding: 2, resource: {buffer: this.weights['1.q']}},
         {binding: 3, resource: {buffer: this.weights['1.scale']}},
@@ -1247,17 +1342,17 @@ export class LightTaeWebGpuEngine {
       const maxTilesM = Math.floor(Math.ceil(this.winoMaxBytes / 2) / (16 * C * 2));
       const maxStrip = Math.max(64, Math.min(maxTilesV, maxTilesM) & ~63);
 
-      const inBg = getBg('wi', this.layouts.winoIn, [
+      const inBg = this._getBindGroup('wi', this.layouts.winoIn, [
         {binding: 1, resource: {buffer: srcA}},
         {binding: 2, resource: {buffer: srcB}},
         {binding: 3, resource: {buffer: this.acts.winoV}},
       ]);
-      const gemmBg = getBg('wg', this.layouts.winoGemm, [
+      const gemmBg = this._getBindGroup('wg', this.layouts.winoGemm, [
         {binding: 1, resource: {buffer: this.acts.winoV}},
         {binding: 2, resource: {buffer: this.weights[key + '.u']}},
         {binding: 3, resource: {buffer: this.acts.winoM}},
       ]);
-      const outBg = getBg('wo', this.layouts.winoOut, [
+      const outBg = this._getBindGroup('wo', this.layouts.winoOut, [
         {binding: 1, resource: {buffer: this.acts.winoM}},
         {binding: 2, resource: {buffer: this.weights[key + '.bias']}},
         {binding: 3, resource: {buffer: skipBuf}},
@@ -1286,9 +1381,9 @@ export class LightTaeWebGpuEngine {
       }
     };
 
-    const runPolyUp = (name, xBuf, outBuf, H, W, Ci, Co, nFrames, frameStart, frameCount, applyRelu, yStart = 0, yCount = H) => {
-      const uOff = allocUniformU32([H, W, Ci / 4, Co / 4, nFrames * Co, frameStart, frameCount, applyRelu ? 1 : 0, yStart, yCount, 0, 0]);
-      const bg = getBg('poly_' + name, this.layouts.poly, [
+    const runPolyUp = (name, xBuf, outBuf, H, W, Ci, Co, nFramesOut, frameStart, frameCount, applyRelu, yStart = 0, yCount = H) => {
+      const uOff = allocUniformU32([H, W, Ci / 4, Co / 4, nFramesOut * Co, frameStart, frameCount, applyRelu ? 1 : 0, yStart, yCount, 0, 0]);
+      const bg = this._getBindGroup('poly_' + name, this.layouts.poly, [
         {binding: 1, resource: {buffer: xBuf}},
         {binding: 2, resource: {buffer: this.weights[name + '.q']}},
         {binding: 3, resource: {buffer: this.weights[name + '.scale']}},
@@ -1301,9 +1396,9 @@ export class LightTaeWebGpuEngine {
       pass.end();
     };
 
-    const runFinalRgba8 = (tailBuf, yStart, yCount, inYBase, inH) => {
-      const uOff = allocUniformU32([height, width, 1, 0, yStart, yCount, inYBase, inH]);
-      const bg = getBg('final_' + slot, this.layouts.final, [
+    const runFinalRgba8 = (tailBuf, dstPixelOffset, yStart, yCount, inYBase, inH) => {
+      const uOff = allocUniformU32([height, width, 1, dstPixelOffset, yStart, yCount, inYBase, inH]);
+      const bg = this._getBindGroup('final_' + slot, this.layouts.final, [
         {binding: 1, resource: {buffer: tailBuf}},
         {binding: 2, resource: {buffer: this.weights['22.weight']}},
         {binding: 3, resource: {buffer: this.weights['22.bias']}},
@@ -1316,7 +1411,7 @@ export class LightTaeWebGpuEngine {
       pass.end();
     };
 
-    const runStageBlocksChunked = async (xBuf, firstLayer, memOffset, H, W, C, flushEachBlock) => {
+    const runStageBlocks = async (xBuf, firstLayer, memOffset, H, W, C, blockCheckpointKind) => {
       const scratchA = this.acts.scratchA;
       const scratchB = this.acts.scratchB;
       let cur = xBuf;
@@ -1329,26 +1424,26 @@ export class LightTaeWebGpuEngine {
         runWinoConv(`${layerId}.conv.4`, H, W, C, scratchB, scratchB, false, cur, true, prevMem);
         this.mem[mIdx] = cur;
         cur = prevMem;
-        if (flushEachBlock) await flush();
+        if (blockCheckpointKind) await checkpoint(blockCheckpointKind);
       }
       return cur;
     };
 
-    // Sub-batch 1: Prep + Stem + Stage 0 + up_7_8
+    // Stage 0: Prep + Stem + 3 MemBlocks at (H, W, 256) + up_7_8
     runPrepAndStem();
-    const s0Out = await runStageBlocksChunked(this.acts.s0A, 3, 0, h, w, 256, false);
+    const s0Out = await runStageBlocks(this.acts.s0A, 3, 0, h, w, 256, null);
     this.acts.s0A = s0Out;
     runPolyUp('up_7_8', s0Out, this.acts.s1A, h, w, 256, 128, 1, 0, 1, false);
-    await flush();
+    await checkpoint('stage0');
 
-    // Sub-batch 2: Stage 1 + up_13_14
-    const s1Out = await runStageBlocksChunked(this.acts.s1A, 9, 3, 2 * h, 2 * w, 128, false);
+    // Stage 1: 3 MemBlocks at (2H, 2W, 128) + up_13_14 -> s2A, s2Next
+    const s1Out = await runStageBlocks(this.acts.s1A, 9, 3, 2 * h, 2 * w, 128, null);
     this.acts.s1A = s1Out;
     runPolyUp('up_13_14', s1Out, this.acts.s2A, 2 * h, 2 * w, 128, 64, 2, 0, 1, false);
     runPolyUp('up_13_14', s1Out, this.acts.s2Next, 2 * h, 2 * w, 128, 64, 2, 1, 1, false);
-    await flush();
+    await checkpoint('stage1');
 
-    // Sub-batch 3..N: Stage 2 (flush after each MemBlock) + per-frame tail & ephemeral 1.5 MiB staging readback
+    // Stage 2: 2 sequential temporal substeps at (4H, 4W, 64) + vertically-tiled tail
     const H4 = 4 * h;
     const W4 = 4 * w;
     const rowBytesFullRes = width * 64 * 2;
@@ -1357,286 +1452,20 @@ export class LightTaeWebGpuEngine {
 
     const subInputs = [this.acts.s2A, this.acts.s2Next];
     const subOutputs = [];
-    const frames = [];
-
-    for (let sub = 0; sub < 2; sub++) {
-      const s2Out = await runStageBlocksChunked(subInputs[sub], 15, 6, H4, W4, 64, true);
-      subOutputs.push(s2Out);
-
-      if (index === 0 && sub === 0) continue;
-
-      const fStart = (index === 0) ? 1 : 0;
-      const fTotal = (index === 0) ? 1 : 2;
-      for (let f = 0; f < fTotal; f++) {
-        for (let y4Start = 0; y4Start < H4; y4Start += stripH4) {
-          const y4End = Math.min(H4, y4Start + stripH4);
-          const y4InStart = Math.max(0, y4Start - 1);
-          const y4InEnd = Math.min(H4, y4End + 1);
-          const y4InCount = y4InEnd - y4InStart;
-          runPolyUp('up_19_20', s2Out, this.acts.winoV, H4, W4, 64, 64, 2, fStart + f, 1, true, y4InStart, y4InCount);
-          runFinalRgba8(this.acts.winoV, y4Start * 2, (y4End - y4Start) * 2, y4InStart * 2, y4InCount * 2);
-        }
-
-        // Ephemeral 1-frame staging buffer (1.52 MiB) destroyed immediately after unmap()
-        // to eliminate WebKit iOS mapAsync staging accumulation.
-        const staging = d.createBuffer({
-          size: frameBytes,
-          usage: BUF_USAGE.COPY_DST | BUF_USAGE.MAP_READ,
-        });
-        enc.copyBufferToBuffer(this.slots[slot].rgbaBuf, 0, staging, 0, frameBytes);
-        if (uSlot > 0) {
-          d.queue.writeBuffer(this.uniformBuf, 0, uCpu, 0, (uSlot * UNIFORM_STRIDE) >>> 2);
-        }
-        d.queue.submit([enc.finish()]);
-        enc = d.createCommandEncoder();
-        uSlot = 0;
-
-        try {
-          await staging.mapAsync(MAP_READ, 0, frameBytes);
-          const mapped = new Uint8Array(staging.getMappedRange(0, frameBytes));
-          const copy = this._acquireFrameBuffer(frameBytes, recyclePool);
-          copy.set(mapped);
-          frames.push(copy);
-        } finally {
-          try { staging.unmap(); } catch {}
-          destroySafe(staging);
-        }
-        if (this.destroyed) throw Error('LightTaeWebGpuEngine destroyed');
-      }
-    }
-    this.acts.s2A = subOutputs[0];
-    this.acts.s2Next = subOutputs[1];
-    return frames;
-  }
-
-  _encodeAndSubmit(latent, h, w, index, slot, recyclePool) {
-    this._ensureShape(h, w);
-
-    const nFrames = index === 0 ? 1 : 4;
-    const width = w * 8, height = h * 8;
-    const pixels = width * height;
-    const totalBytes = nFrames * pixels * 4;
-    // Allocate for 4 frames upfront so chunk 0 (1 frame) never triggers a resize on chunk 2.
-    this._ensureSlotBuffers(slot, 4 * pixels * 4, true);
-
-    const {d, getBg} = this._makeHelpers(slot);
-    const enc = d.createCommandEncoder();
-
-    if (index === 0) {
-      for (const m of this.mem) enc.clearBuffer(m);
-    }
-
-    // Upload latent chunk [16, H, W] f32
-    d.queue.writeBuffer(this.zUploadBuf, 0, latent);
-
-    let uSlot = 0;
-    const uCpu = this.uniformCpu;
-    const uF32 = this.uniformF32;
-    const allocUniformU32 = (vals) => {
-      const idx = uSlot++;
-      const off = (idx * UNIFORM_STRIDE) >>> 2;
-      for (let i = 0; i < vals.length; i++) uCpu[off + i] = vals[i];
-      return idx * UNIFORM_STRIDE;
-    };
-
-    // Pass 0a: Prep latent (denorm + tanh + NCHW -> NHWC f16)
-    {
-      const idx = uSlot++;
-      const off = (idx * UNIFORM_STRIDE) >>> 2;
-      uCpu[off + 0] = h;
-      uCpu[off + 1] = w;
-      uCpu[off + 2] = 0;
-      uCpu[off + 3] = 0;
-      const mean = this.manifest.latent_mean;
-      const std = this.manifest.latent_std;
-      for (let i = 0; i < 16; i++) {
-        uF32[off + 4 + i] = mean[i];
-        uF32[off + 20 + i] = std[i];
-      }
-      const bg = getBg('prep', this.layouts.prep, [
-        {binding: 1, resource: {buffer: this.zUploadBuf}},
-        {binding: 2, resource: {buffer: this.acts.x0}},
-      ]);
-      const pass = enc.beginComputePass();
-      pass.setPipeline(this.pipelines.prep);
-      pass.setBindGroup(0, bg, [idx * UNIFORM_STRIDE]);
-      pass.dispatchWorkgroups(Math.ceil((h * w) / 64), 1, 1);
-      pass.end();
-    }
-
-    // Pass 0b: Input stem decoder.1 (16 -> 256, 3x3, ReLU) -> acts.s0A
-    {
-      const uOff = allocUniformU32([h, w, 64, 0]);
-      const bg = getBg('stem', this.layouts.stem, [
-        {binding: 1, resource: {buffer: this.acts.x0}},
-        {binding: 2, resource: {buffer: this.weights['1.q']}},
-        {binding: 3, resource: {buffer: this.weights['1.scale']}},
-        {binding: 4, resource: {buffer: this.weights['1.bias']}},
-        {binding: 5, resource: {buffer: this.acts.s0A}},
-      ]);
-      const pass = enc.beginComputePass();
-      pass.setPipeline(this.pipelines.stem);
-      pass.setBindGroup(0, bg, [uOff]);
-      pass.dispatchWorkgroups(Math.ceil(64 / 16), Math.ceil((h * w) / 4), 1);
-      pass.end();
-    }
-
-    // Helper: dispatch one Winograd F(2x2, 3x3) conv (with automatic tile stripping)
-    const runWinoConv = (key, H, W, C, srcA, srcB, dualInput, skipBuf, hasSkip, outBuf) => {
-      const C4 = C / 4;
-      const Ci = dualInput ? C * 2 : C;
-      const Ci4 = Ci / 4;
-      const tilesH = (H + 1) >> 1;
-      const tilesW = (W + 1) >> 1;
-      const totalTiles = tilesH * tilesW;
-
-      const bytesPerTileV = 16 * Ci * 2;
-      const bytesPerTileM = 16 * C * 2;
-      const maxTilesV = Math.floor(this.winoMaxBytes / bytesPerTileV);
-      const maxTilesM = Math.floor(Math.ceil(this.winoMaxBytes / 2) / bytesPerTileM);
-      const maxStrip = Math.max(64, Math.min(maxTilesV, maxTilesM) & ~63);
-
-      const uW = this.weights[key + '.u'];
-      const bW = this.weights[key + '.bias'];
-
-      const inBg = getBg('wi', this.layouts.winoIn, [
-        {binding: 1, resource: {buffer: srcA}},
-        {binding: 2, resource: {buffer: srcB}},
-        {binding: 3, resource: {buffer: this.acts.winoV}},
-      ]);
-      const gemmBg = getBg('wg', this.layouts.winoGemm, [
-        {binding: 1, resource: {buffer: this.acts.winoV}},
-        {binding: 2, resource: {buffer: uW}},
-        {binding: 3, resource: {buffer: this.acts.winoM}},
-      ]);
-      const outBg = getBg('wo', this.layouts.winoOut, [
-        {binding: 1, resource: {buffer: this.acts.winoM}},
-        {binding: 2, resource: {buffer: bW}},
-        {binding: 3, resource: {buffer: skipBuf}},
-        {binding: 4, resource: {buffer: outBuf}},
-      ]);
-
-      for (let tileStart = 0; tileStart < totalTiles; tileStart += maxStrip) {
-        const tileCount = Math.min(maxStrip, totalTiles - tileStart);
-
-        // Pass A: Input transform
-        {
-          const uOff = allocUniformU32([H, W, C4, tilesW, tileStart, tileCount, dualInput ? 1 : 0, 0]);
-          const pass = enc.beginComputePass();
-          pass.setPipeline(this.pipelines.winoIn);
-          pass.setBindGroup(0, inBg, [uOff]);
-          pass.dispatchWorkgroups(Math.ceil(Ci4 / 16), Math.ceil(tileCount / 4), 1);
-          pass.end();
-        }
-        // Pass B: Batched 16-plane FP16 GEMM
-        {
-          const uOff = allocUniformU32([tileCount, C4, Ci4, 0]);
-          const pass = enc.beginComputePass();
-          pass.setPipeline(this.pipelines.winoGemm);
-          pass.setBindGroup(0, gemmBg, [uOff]);
-          pass.dispatchWorkgroups(Math.ceil(tileCount / 64), Math.ceil(C / 64), 16);
-          pass.end();
-        }
-        // Pass C: Output transform + bias (+ skip) + ReLU
-        {
-          const uOff = allocUniformU32([H, W, C4, tilesW, tileStart, tileCount, hasSkip ? 1 : 0, 1]);
-          const pass = enc.beginComputePass();
-          pass.setPipeline(this.pipelines.winoOut);
-          pass.setBindGroup(0, outBg, [uOff]);
-          pass.dispatchWorkgroups(Math.ceil(C4 / 16), Math.ceil(tileCount / 4), 1);
-          pass.end();
-        }
-      }
-    };
-
-    // Helper: run 3 causal MemBlocks with zero-copy state pointer swapping!
-    const runStageBlocks = (xBuf, firstLayer, memOffset, H, W, C) => {
-      const scratchA = this.acts.scratchA;
-      const scratchB = this.acts.scratchB;
-      let cur = xBuf;
-      for (let i = 0; i < 3; i++) {
-        const layerId = firstLayer + i;
-        const mIdx = memOffset + i;
-        const prevMem = this.mem[mIdx];
-        runWinoConv(`${layerId}.conv.0`, H, W, C, cur, prevMem, true, cur, false, scratchA);
-        runWinoConv(`${layerId}.conv.2`, H, W, C, scratchA, scratchA, false, cur, false, scratchB);
-        runWinoConv(`${layerId}.conv.4`, H, W, C, scratchB, scratchB, false, cur, true, prevMem);
-        this.mem[mIdx] = cur;
-        cur = prevMem;
-      }
-      return cur;
-    };
-
-    // Helper: fused 2x2 polyphase upsample + direct scatter write (with optional row-strip tiling)
-    const runPolyUp = (name, xBuf, outBuf, H, W, Ci, Co, nFrames, frameStart, frameCount, applyRelu, yStart = 0, yCount = H) => {
-      const uOff = allocUniformU32([H, W, Ci / 4, Co / 4, nFrames * Co, frameStart, frameCount, applyRelu ? 1 : 0, yStart, yCount, 0, 0]);
-      const bg = getBg('poly_' + name, this.layouts.poly, [
-        {binding: 1, resource: {buffer: xBuf}},
-        {binding: 2, resource: {buffer: this.weights[name + '.q']}},
-        {binding: 3, resource: {buffer: this.weights[name + '.scale']}},
-        {binding: 4, resource: {buffer: outBuf}},
-      ]);
-      const pass = enc.beginComputePass();
-      pass.setPipeline(this.pipelines.poly);
-      pass.setBindGroup(0, bg, [uOff]);
-      pass.dispatchWorkgroups(Math.ceil((yCount * W) / 64), Math.ceil((frameCount * Co) / 64), 4);
-      pass.end();
-    };
-
-    // Helper: final decoder.22 -> direct pack4x8unorm RGBA8 (supports vertical row strips)
-    const runFinalRgba8 = (tailBuf, frameCount, dstPixelOffset, yStart, yCount, inYBase, inH) => {
-      const uOff = allocUniformU32([height, width, frameCount, dstPixelOffset, yStart, yCount, inYBase, inH]);
-      const bg = getBg('final_' + slot, this.layouts.final, [
-        {binding: 1, resource: {buffer: tailBuf}},
-        {binding: 2, resource: {buffer: this.weights['22.weight']}},
-        {binding: 3, resource: {buffer: this.weights['22.bias']}},
-        {binding: 4, resource: {buffer: this.slots[slot].rgbaBuf}},
-      ]);
-      const pass = enc.beginComputePass();
-      pass.setPipeline(this.pipelines.final);
-      pass.setBindGroup(0, bg, [uOff]);
-      pass.dispatchWorkgroups(Math.ceil(width / 16), Math.ceil(yCount / 16), frameCount);
-      pass.end();
-    };
-
-    // Stage 0: 3 MemBlocks at (H, W, 256)
-    const s0Out = runStageBlocks(this.acts.s0A, 3, 0, h, w, 256);
-    this.acts.s0A = s0Out;
-
-    // Upsample 0: up_7_8 (H, W, 256) -> (2H, 2W, 128)
-    runPolyUp('up_7_8', s0Out, this.acts.s1A, h, w, 256, 128, 1, 0, 1, false);
-
-    // Stage 1: 3 MemBlocks at (2H, 2W, 128)
-    const s1Out = runStageBlocks(this.acts.s1A, 9, 3, 2 * h, 2 * w, 128);
-    this.acts.s1A = s1Out;
-
-    // Upsample 1: up_13_14 (2H, 2W, 128) -> frame 0 directly to s2A, frame 1 directly to s2Next
-    runPolyUp('up_13_14', s1Out, this.acts.s2A, 2 * h, 2 * w, 128, 64, 2, 0, 1, false);
-    runPolyUp('up_13_14', s1Out, this.acts.s2Next, 2 * h, 2 * w, 128, 64, 2, 1, 1, false);
-
-    // Stage 2: 2 sequential temporal substeps at (4H, 4W, 64)
-    // Tail (up_19_20 -> dec_22) runs in vertical row strips aliased directly inside acts.winoV
-    // (0 MiB dedicated tail buffer instead of 97.5 MiB!).
-    const H4 = 4 * h;
-    const W4 = 4 * w;
-    const rowBytesFullRes = width * 64 * 2;
-    const maxTailRows = Math.floor(this.winoMaxBytes / rowBytesFullRes);
-    const stripH4 = Math.max(4, Math.min(H4, (Math.floor(maxTailRows / 2) - 2)));
+    const ephemeralFrames = policy.readbackPerFrame ? [] : null;
     let emittedOffset = 0;
 
-    const subInputs = [this.acts.s2A, this.acts.s2Next];
-    const subOutputs = [];
-
     for (let sub = 0; sub < 2; sub++) {
-      const s2Out = runStageBlocks(subInputs[sub], 15, 6, H4, W4, 64);
+      const s2Out = await runStageBlocks(subInputs[sub], 15, 6, H4, W4, 64, 'stage2_block');
       subOutputs.push(s2Out);
 
-      // On chunk 0, frames 0, 1, 2 are trimmed — skip stateless up_19_20 & dec_22 for them!
+      // On chunk 0, frames 0..2 are trimmed — skip stateless up_19_20 & dec_22 for them.
       if (index === 0 && sub === 0) continue;
 
       const fStart = (index === 0) ? 1 : 0;
       const fTotal = (index === 0) ? 1 : 2;
       for (let f = 0; f < fTotal; f++) {
+        const dstOffset = policy.readbackPerFrame ? 0 : emittedOffset;
         for (let y4Start = 0; y4Start < H4; y4Start += stripH4) {
           const y4End = Math.min(H4, y4Start + stripH4);
           const y4InStart = Math.max(0, y4Start - 1);
@@ -1645,30 +1474,54 @@ export class LightTaeWebGpuEngine {
           runPolyUp('up_19_20', s2Out, this.acts.winoV, H4, W4, 64, 64, 2, fStart + f, 1, true, y4InStart, y4InCount);
           runFinalRgba8(
             this.acts.winoV,
-            1,
-            emittedOffset,
+            dstOffset,
             y4Start * 2,
             (y4End - y4Start) * 2,
             y4InStart * 2,
             y4InCount * 2,
           );
         }
-        emittedOffset += pixels;
+
+        if (policy.readbackPerFrame) {
+          // Ephemeral 1-frame staging buffer (1.52 MiB) destroyed immediately after unmap()
+          // to eliminate WebKit iOS mapAsync staging accumulation.
+          const staging = d.createBuffer({
+            size: frameBytes,
+            usage: BUF_USAGE.COPY_DST | BUF_USAGE.MAP_READ,
+          });
+          enc.copyBufferToBuffer(this.slots[slot].rgbaBuf, 0, staging, 0, frameBytes);
+          flushEncoder(false);
+          try {
+            await staging.mapAsync(MAP_READ, 0, frameBytes);
+            const mapped = new Uint8Array(staging.getMappedRange(0, frameBytes));
+            const copy = this._acquireFrameBuffer(frameBytes, recyclePool);
+            copy.set(mapped);
+            ephemeralFrames.push(copy);
+          } finally {
+            try { staging.unmap(); } catch {}
+            destroySafe(staging);
+          }
+          if (this.destroyed) throw Error('LightTaeWebGpuEngine destroyed');
+        } else {
+          emittedOffset += pixels;
+        }
       }
     }
     this.acts.s2A = subOutputs[0];
     this.acts.s2Next = subOutputs[1];
 
-    // Copy packed RGBA8 into ping-pong staging buffer
-    enc.copyBufferToBuffer(this.slots[slot].rgbaBuf, 0, this.slots[slot].stagingBuf, 0, totalBytes);
+    if (policy.readbackPerFrame) {
+      return ephemeralFrames;
+    }
 
-    // Upload all uniforms for this step in ONE writeBuffer before single queue.submit!
-    d.queue.writeBuffer(this.uniformBuf, 0, this.uniformCpu, 0, (uSlot * UNIFORM_STRIDE) >>> 2);
+    // Desktop: Copy packed RGBA8 into persistent ping-pong staging buffer and submit once.
+    enc.copyBufferToBuffer(this.slots[slot].rgbaBuf, 0, this.slots[slot].stagingBuf, 0, totalBytes);
+    if (uSlot > 0) {
+      d.queue.writeBuffer(this.uniformBuf, 0, uCpu, 0, (uSlot * UNIFORM_STRIDE) >>> 2);
+    }
     d.queue.submit([enc.finish()]);
 
-    // Start async readback immediately while allowing caller to submit step k+1 on the other slot!
     const staging = this.slots[slot].stagingBuf;
-    const frameBytes = pixels * 4;
     const readPromise = (async () => {
       await staging.mapAsync(MAP_READ, 0, totalBytes);
       try {
@@ -1687,7 +1540,7 @@ export class LightTaeWebGpuEngine {
 
     // Track slot occupancy so step k+2 waits until slot is unmapped (never throws into next slot).
     this.slots[slot].busy = readPromise.then(() => {}, () => {});
-    return readPromise;
+    return {readPromise};
   }
 
   destroy() {
@@ -1696,14 +1549,7 @@ export class LightTaeWebGpuEngine {
     this._clearActivations();
     destroySafe(this.uniformBuf);
     this.uniformBuf = null;
-    for (const buf of Object.values(this.weights)) destroySafe(buf);
-    this.weights = {};
-    for (const s of this.slots) {
-      destroySafe(s.rgbaBuf);
-      destroySafe(s.stagingBuf);
-      s.rgbaBuf = null;
-      s.stagingBuf = null;
-      s.byteSize = 0;
-    }
+    this._destroySlots();
+    this.resources.destroy();
   }
 }

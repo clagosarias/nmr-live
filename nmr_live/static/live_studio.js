@@ -327,6 +327,7 @@ async function startStudioGeneration() {
           streamId: seq,
           url: '/api/live/stream/nmrl',
           modelUrl: '/api/models/lighttae?format=onnx',
+          ...(state.clientTransport.nativeInt8Ready ? { nativeModelUrl: '/api/models/lighttae?format=int8' } : {}),
         });
         return;
       } catch (err) {

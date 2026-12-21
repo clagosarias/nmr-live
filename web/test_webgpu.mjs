@@ -1,5 +1,7 @@
-// Optional hardware smoke test for Macs without WebGPU in headless Chrome.
-// Drive the built worker with Dawn, including its real GPU-resident state I/O.
+// Hardware WebGPU matrix test for Macs / Dawn (P5).
+// Exercises Desktop sequential, Desktop 2-deep ping-pong, Phone mode chunked submits +
+// ephemeral 1-frame staging + recycle pool, live Desktop <-> Phone policy hot-swap,
+// and pixel parity between Desktop and Phone profiles.
 import {create, globals} from 'webgpu';
 import assert from 'node:assert/strict';
 import init from '../site/nmr_wasm.js';
@@ -18,18 +20,24 @@ const {lat_w:w, lat_h:h, n_rgb_frames} = parseNmrl(bytes);
 let message;
 globalThis.postMessage = data => { message = data; };
 await import('../site/src/decoder.js');
+
+// 1. Desktop mode sequential decode
 await self.onmessage({data:{
   type: 'init',
   url: new URL(MODEL_URL, base).href,
   nativeUrl: new URL(NATIVE_MODEL_URL, base).href,
+  profile: 'desktop',
 }});
-assert(message.type === 'ready' && message.gpu && message.native, message.message || 'No native WebGPU FP16 adapter');
+assert(message.type === 'ready' && message.gpu && message.native && !message.phoneMode, message.message || 'No native WebGPU FP16 adapter');
+
+const desktopFirstChunks = [];
 let count = 0, warm = 0;
-for (const [index,z] of chunks.entries()) {
-  await self.onmessage({data:{id:1, index, w, h, z, readback:true}});
+for (const [index, z] of chunks.entries()) {
+  await self.onmessage({data:{id:1, index, w, h, z}});
   assert.equal(message.type, 'frames', message.message);
   assert.equal(message.gpu, true);
   assert.equal(message.native, true);
+  assert.equal(message.phoneMode, false);
   assert.equal(message.index, index);
   assert.equal(message.frames.length, index ? 4 : 1);
   for (const frame of message.frames) {
@@ -37,21 +45,46 @@ for (const [index,z] of chunks.entries()) {
     assert(frame.some((v,i) => i%4 !== 3 && v > 0));
     count++;
   }
+  if (index < 3) desktopFirstChunks.push(message.frames.map(f => new Uint8ClampedArray(f)));
   if (index) warm += message.ms;
-  else console.log('First step', message.ms.toFixed(1), 'ms');
+  else console.log('Desktop first step', message.ms.toFixed(1), 'ms');
 }
 assert.equal(count, n_rgb_frames);
-// Verify GPU-resident zero-state reset on index === 0 reproduces a valid first frame.
-await self.onmessage({data:{id:2, index:0, w, h, z:chunks[0], readback:true}});
-assert.equal(message.type, 'frames', message.message);
+console.log(count, 'frames, mean warm Desktop native WebGPU INT8 step', (warm/(chunks.length-1)).toFixed(1), 'ms');
+
+// 2. Live Desktop -> Phone hot-swap (zero weight reload) + pixel-exact parity check + recycle pool
+await self.onmessage({data:{type: 'setProfile', profile: 'phone'}});
+assert.equal(message.type, 'ready');
 assert.equal(message.gpu, true);
 assert.equal(message.native, true);
-assert.equal(message.frames.length, 1);
-assert.equal(message.frames[0].length, w*h*64*4);
-assert(message.frames[0].some((v,i) => i%4 !== 3 && v > 0));
-console.log(count, 'frames, mean warm native WebGPU INT8 step', (warm/(chunks.length-1)).toFixed(1), 'ms');
+assert.equal(message.phoneMode, true);
 
-// Verify 2-deep ping-pong pipelining end-to-end through the worker.
+for (let index = 0; index < 3; index++) {
+  await self.onmessage({data:{id:2, index, w, h, z: chunks[index]}});
+  assert.equal(message.type, 'frames', message.message);
+  assert.equal(message.phoneMode, true);
+  assert.equal(message.frames.length, desktopFirstChunks[index].length);
+  for (let f = 0; f < message.frames.length; f++) {
+    const a = desktopFirstChunks[index][f];
+    const b = message.frames[f];
+    assert.equal(a.length, b.length);
+    let maxDiff = 0;
+    for (let i = 0; i < a.length; i++) {
+      const d = Math.abs(a[i] - b[i]);
+      if (d > maxDiff) maxDiff = d;
+    }
+    assert.equal(maxDiff, 0, `Phone vs Desktop mismatch on chunk ${index} frame ${f}: maxDiff=${maxDiff}`);
+  }
+  // Recycle buffers back to worker
+  await self.onmessage({data:{type: 'recycle', buffers: message.frames.map(f => f.buffer)}});
+}
+console.log('Phone mode chunked submits + ephemeral staging: exact 0-diff parity vs Desktop.');
+
+// 3. Hot-swap back to Desktop + verify 2-deep ping-pong pipelining end-to-end
+await self.onmessage({data:{type: 'setProfile', profile: 'desktop'}});
+assert.equal(message.type, 'ready');
+assert.equal(message.phoneMode, false);
+
 const pipeMessages = new Map();
 globalThis.postMessage = data => {
   if (data.type === 'frames') pipeMessages.set(data.index, data);

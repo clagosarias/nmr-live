@@ -673,6 +673,9 @@ async function selectStream(name) {
     const rawUrl = resolvedInfo?.raw_url || `/api/stream/raw?name=${encodeURIComponent(name)}${qQuery}`;
     const baseModelUrl = resolvedInfo?.model_url || '/api/models/lighttae';
     const modelUrl = baseModelUrl.includes('?') ? `${baseModelUrl}&format=onnx` : `${baseModelUrl}?format=onnx`;
+    const nativeModelUrl = state.clientTransport.nativeInt8Ready
+      ? (baseModelUrl.includes('?') ? `${baseModelUrl}&format=int8` : `${baseModelUrl}?format=int8`)
+      : null;
     const worker = getNmrlWorker();
     if (worker) {
       state.activeTransport = 'client';
@@ -729,6 +732,7 @@ async function selectStream(name) {
           streamId: seq,
           rawUrl,
           modelUrl,
+          ...(nativeModelUrl ? { nativeModelUrl } : {}),
           slowmo: state.slowmo,
           contrast: state.contrast,
           warmth: state.warmth,
