@@ -26,6 +26,7 @@ class Reader {
 }
 
 const steps = [0, .52, .34, .22, .14, .08];
+const NMR2_FLAGS_SUPPORTED_MASK = 0x5F; // 0x01|0x02|0x04|0x08|0x10|0x40 (Channel-Block Skip)
 
 function fixedHeader(bytes) {
   const r = new Reader(bytes);
@@ -33,7 +34,7 @@ function fixedHeader(bytes) {
   const quality = r.u8(), flags = r.u8(), channels = r.u8();
   const fps_num = r.u16(), fps_den = r.u16(), rgb_width = r.u16(), rgb_height = r.u16();
   const n_rgb_frames = r.u16(), n_chunks = r.u16(), lat_h = r.u16(), lat_w = r.u16();
-  if (!steps[quality] || flags > 31 || !channels || channels > 32 || !n_chunks || !lat_h || !lat_w)
+  if (!steps[quality] || (flags & ~NMR2_FLAGS_SUPPORTED_MASK) !== 0 || !channels || channels > 32 || !n_chunks || !lat_h || !lat_w)
     throw Error('Unsupported NMR2 header');
   const promptSize = r.u16(), metaSize = r.u32();
   return {quality, flags, channels, fps_num, fps_den, rgb_width, rgb_height, n_rgb_frames,
@@ -153,7 +154,7 @@ export function parseLiveInit(bytes) {
   const quality = r.u8(), channels = r.u8(), flags = r.u8();
   const fps_num = r.u16(), fps_den = r.u16(), rgb_width = r.u16(), rgb_height = r.u16();
   const lat_h = r.u16(), lat_w = r.u16();
-  if (!steps[quality] || flags > 31 || !channels || channels > 32 || !lat_h || !lat_w)
+  if (!steps[quality] || (flags & ~NMR2_FLAGS_SUPPORTED_MASK) !== 0 || !channels || channels > 32 || !lat_h || !lat_w)
     throw Error('Unsupported live NMR2 init header');
   const means = r.floats(channels);
   const scales = r.floats(channels);

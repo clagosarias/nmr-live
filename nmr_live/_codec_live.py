@@ -19,6 +19,7 @@ from nmr_live._codec_motion_klt import (
 )
 from nmr_live._codec_wire import (
     NMR2_FLAG_ADAPTIVE_KLT,
+    NMR2_FLAG_CHANNEL_SKIP,
     NMR2_FLAG_COMPACT_MOTION,
     NMR2_FLAG_MIDSTREAM_INTRA,
     NMR2_FLAG_OBMC,
@@ -37,6 +38,7 @@ from nmr_live._codec_wire import (
     _V2_TAG_KEY_P,
     _V2_TAG_KLT_REFRESH_P,
     _assemble_nmr2_container,
+    _chunk_uses_v3_channel_skip,
     _pack_nmr2_live_init,
 )
 from nmr_live.mc_mlx import WAN21_CH_WEIGHTS, fit_klt_transform
@@ -56,6 +58,7 @@ class Nmr2LivePacker:
         prompt: str = "",
         metadata: dict[str, Any] | None = None,
         stats: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+        channel_skip: bool = True,
     ) -> None:
         if quality not in QUALITY_TIERS:
             raise ValueError(f"Invalid quality tier: {quality} (expected 1..5)")
@@ -66,6 +69,7 @@ class Nmr2LivePacker:
         self.base_step = QUALITY_TIERS_V2[self.quality]
         self.prompt = prompt
         self.metadata: dict[str, Any] = dict(metadata or {})
+        self.channel_skip: bool = bool(channel_skip)
 
         self.channels: int = 0
         self.lat_h: int = 0
@@ -142,6 +146,8 @@ class Nmr2LivePacker:
             flags |= NMR2_FLAG_MIDSTREAM_INTRA
         if any(b and b[0] in _V2_KLT_REFRESH_TAGS for b in self.chunk_blobs):
             flags |= NMR2_FLAG_ADAPTIVE_KLT
+        if any(_chunk_uses_v3_channel_skip(b, self.channels) for b in self.chunk_blobs):
+            flags |= NMR2_FLAG_CHANNEL_SKIP
         return _pack_nmr2_live_init(
             quality=self.quality,
             channels=self.channels,
@@ -183,6 +189,7 @@ class Nmr2LivePacker:
                     is_first=False,
                     is_key_p=True,
                     step_mult=_V2_LDP_KEY_P_QP_MULT,
+                    channel_skip=self.channel_skip,
                 )
                 if cand_blob[0] == _V2_TAG_KEY_P:
                     header = (
@@ -210,6 +217,7 @@ class Nmr2LivePacker:
                 is_first=is_first,
                 is_key_p=is_key_p,
                 step_mult=step_mult,
+                channel_skip=self.channel_skip,
             )
             if blob[0] in _V2_REFRESH_TAGS:
                 self._chunks_since_refresh = 0

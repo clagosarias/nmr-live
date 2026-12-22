@@ -76,10 +76,18 @@ typedef struct {
     uint16_t n;
 } v3_prob_t;
 
+#define V3_TAG 0x03u
+#define V3_FLAG_DC_DPCM 0x01u
+#define V3_FLAG_CHANNEL_SKIP 0x02u
+#define V3_FLAG_FORCE_CHANNEL_SKIP 0x04u /* Encoder-only test hint; never written on wire. */
+
 typedef struct {
     v3_prob_t cbf[6];
+    v3_prob_t cbf_xch[12];
     v3_prob_t has_dc;
     v3_prob_t has_ac;
+    v3_prob_t has_upper_skip;
+    v3_prob_t upper_skip[3];
     v3_prob_t eob_pt[6];
     v3_prob_t eob_extra[5][5];
     v3_prob_t sig[N_BANDS];
@@ -182,6 +190,17 @@ extern NMR_API int32_t rans_decode_blocks(
 /* Shared internal 1D forward 8x8 DCT helper (defined in dct_rdoq.c). */
 #if !defined(NMR_DECODER_ONLY)
 extern void dct8_1d_fwd(const float x[8], float y[8]);
+extern NMR_API int32_t rans_rdoq_prune_blocks_ex(
+    const float *blks,
+    int16_t *q_blocks,
+    int32_t channels,
+    int32_t bh,
+    int32_t bw,
+    float step_f,
+    float lam_f,
+    int32_t is_i_chunk,
+    int32_t channel_skip
+);
 #endif
 
 /* Shared motion reconstruction entry points (defined in mc_reconstruct.c). */

@@ -7,11 +7,11 @@
 
 /* =========================================================================
  * Chunk-reset online flat binary rANS v3 (tag 0x03) with optional P-chunk
- * 2D DC DPCM plane and deterministic C99 MMSE alpha_q derivation.
+ * 2D DC DPCM plane, Channel-Block Skip mode (flag 0x02), and deterministic
+ * C99 MMSE alpha_q derivation.
  * ========================================================================= */
 
-#define V3_TAG 0x03u
-#define V3_FLAG_DC_DPCM 0x01u
+#define V3_WIRE_FLAGS_MASK (V3_FLAG_DC_DPCM | V3_FLAG_CHANNEL_SKIP)
 
 #if !defined(NMR_DECODER_ONLY)
 typedef struct {
@@ -259,56 +259,20 @@ static inline int32_t v3_dec_mag_sign(
 
 
 #if !defined(NMR_DECODER_ONLY)
-/* Encode `[C, bh, bw, 64]` natural-order int16 DCT blocks using chunk-reset
- * online adaptive binary rANS v3 (tag 0x03).
- * When `use_dc_dpcm != 0`, DC coefficients are coded on a separate 2D DPCM plane
- * (intended for P-chunks) gated by flag bit `0x01`.
- * Returns exact written byte length, or -1 on error.
- */
-NMR_API int32_t rans_encode_blocks_v3(
+static int32_t rans_encode_blocks_v3_inner(
     const int16_t *blocks,
     int32_t channels,
     int32_t bh,
     int32_t bw,
-    int32_t use_dc_dpcm,
+    int dc_dpcm,
+    int channel_skip,
+    uint32_t active_mask,
+    uint32_t dc_active_mask,
+    uint32_t ac_active_mask,
     uint8_t *out_buf,
     int32_t out_cap
 ) {
-    if (!blocks || !out_buf || channels <= 0 || channels > 32 || bh <= 0 || bw <= 0 || out_cap < 1) {
-        return -1;
-    }
     const int32_t n_blocks = bh * bw;
-    uint32_t active_mask = 0u;
-    uint32_t dc_active_mask = 0u;
-    uint32_t ac_active_mask = 0u;
-
-    for (int32_t k = 0; k < channels; ++k) {
-        int any_dc = 0;
-        int any_ac = 0;
-        const int16_t *ch_base = blocks + (size_t)k * (size_t)n_blocks * 64u;
-        for (int32_t b = 0; b < n_blocks; ++b) {
-            const int16_t *blk = ch_base + (size_t)b * 64u;
-            if (blk[0] != 0) any_dc = 1;
-            if (!any_ac) {
-                for (int i = 1; i < 64; ++i) {
-                    if (blk[i] != 0) {
-                        any_ac = 1;
-                        break;
-                    }
-                }
-            }
-            if (any_dc && any_ac) break;
-        }
-        if (any_dc || any_ac) active_mask |= (1u << k);
-        if (any_dc) dc_active_mask |= (1u << k);
-        if (any_ac) ac_active_mask |= (1u << k);
-    }
-
-    if (active_mask == 0u) {
-        out_buf[0] = 0u;
-        return 1;
-    }
-
     v3_ev_buf_t eb = {NULL, 0u, 0u};
     if (v3_ev_reserve(&eb, (size_t)channels * (size_t)n_blocks * 64u + 1024u) != 0) {
         return -1;
@@ -316,14 +280,33 @@ NMR_API int32_t rans_encode_blocks_v3(
 
     uint8_t cbf_stack[256];
     uint8_t *cbf_row = (bw <= 256) ? cbf_stack : (uint8_t *)malloc((size_t)bw);
+    uint8_t prev_ac_stack[256];
+    uint8_t *prev_ac = NULL;
+    uint8_t upper_skip_stack[256];
+    uint8_t *upper_active = NULL;
     if (!cbf_row) {
         free(eb.data);
         return -1;
     }
+    if (channel_skip) {
+        prev_ac = (n_blocks <= 256) ? prev_ac_stack : (uint8_t *)malloc((size_t)n_blocks);
+        upper_active = (n_blocks <= 256) ? upper_skip_stack : (uint8_t *)malloc((size_t)n_blocks);
+        if (!prev_ac || !upper_active) {
+            if (cbf_row != cbf_stack) free(cbf_row);
+            if (prev_ac && prev_ac != prev_ac_stack) free(prev_ac);
+            if (upper_active && upper_active != upper_skip_stack) free(upper_active);
+            free(eb.data);
+            return -1;
+        }
+        memset(prev_ac, 0, (size_t)n_blocks);
+        memset(upper_active, 1, (size_t)n_blocks);
+    }
 
     v3_ctx_t ctx;
     v3_ctx_reset(&ctx);
-    const int dc_dpcm = (use_dc_dpcm != 0) ? 1 : 0;
+    const int32_t k_skip = (channels >= 8) ? 6 : channels;
+    int upper_skip_emitted = 0;
+    int has_upper_skip = 0;
 
     for (int32_t k = 0; k < channels; ++k) {
         if (!(active_mask & (1u << k))) continue;
@@ -333,6 +316,8 @@ NMR_API int32_t rans_encode_blocks_v3(
             /* 1. Separate 2D DPCM plane for DC coefficients */
             if (v3_ev_reserve(&eb, (size_t)n_blocks * 48u + 16u) != 0) {
                 if (cbf_row != cbf_stack) free(cbf_row);
+                if (prev_ac && prev_ac != prev_ac_stack) free(prev_ac);
+                if (upper_active && upper_active != upper_skip_stack) free(upper_active);
                 free(eb.data);
                 return -1;
             }
@@ -369,20 +354,74 @@ NMR_API int32_t rans_encode_blocks_v3(
             if (!has_ac) continue;
         }
 
+        if (channel_skip && k >= k_skip && !upper_skip_emitted) {
+            upper_skip_emitted = 1;
+            int32_t n_upper_ac_ch = 0;
+            for (int32_t m = k; m < channels; ++m) {
+                if (ac_active_mask & (1u << m)) n_upper_ac_ch++;
+            }
+            int32_t n_zero_blocks = 0;
+            for (int32_t b = 0; b < n_blocks; ++b) {
+                uint8_t any_u = 0u;
+                for (int32_t m = k; m < channels; ++m) {
+                    if (!(ac_active_mask & (1u << m))) continue;
+                    const int16_t *mblk = blocks + ((size_t)m * (size_t)n_blocks + (size_t)b) * 64u;
+                    for (int i = 1; i < 64; ++i) {
+                        if (mblk[i] != 0) {
+                            any_u = 1u;
+                            break;
+                        }
+                    }
+                    if (any_u) break;
+                }
+                upper_active[b] = any_u;
+                if (!any_u) n_zero_blocks++;
+            }
+            int32_t min_zero_thresh = (n_blocks >= 16) ? (n_blocks / 4) : 4;
+            has_upper_skip = (n_upper_ac_ch >= 3 && n_zero_blocks >= min_zero_thresh) ? 1 : 0;
+            if (v3_ev_reserve(&eb, (size_t)n_blocks + 16u) != 0) {
+                if (cbf_row != cbf_stack) free(cbf_row);
+                if (prev_ac && prev_ac != prev_ac_stack) free(prev_ac);
+                if (upper_active && upper_active != upper_skip_stack) free(upper_active);
+                free(eb.data);
+                return -1;
+            }
+            v3_enc_bin(&eb, &ctx.has_upper_skip, (uint32_t)has_upper_skip);
+            if (has_upper_skip) {
+                for (int32_t by = 0; by < bh; ++by) {
+                    for (int32_t bx = 0; bx < bw; ++bx) {
+                        int32_t b = by * bw + bx;
+                        int l_act = (bx > 0) ? (int)upper_active[b - 1] : 0;
+                        int t_act = (by > 0) ? (int)upper_active[b - bw] : 0;
+                        v3_enc_bin(&eb, &ctx.upper_skip[l_act + t_act], (uint32_t)upper_active[b]);
+                    }
+                }
+            }
+        }
+
         const int z_start = dc_dpcm ? 1 : 0;
         for (int32_t by = 0; by < bh; ++by) {
             for (int32_t bx = 0; bx < bw; ++bx) {
+                int32_t b = by * bw + bx;
+                if (channel_skip && has_upper_skip && upper_active[b] == 0u) {
+                    cbf_row[bx] = 0u;
+                    prev_ac[b] = 0u;
+                    continue;
+                }
                 if (v3_ev_reserve(&eb, 64u * 48u + 32u) != 0) {
                     if (cbf_row != cbf_stack) free(cbf_row);
+                    if (prev_ac && prev_ac != prev_ac_stack) free(prev_ac);
+                    if (upper_active && upper_active != upper_skip_stack) free(upper_active);
                     free(eb.data);
                     return -1;
                 }
-                int32_t b = by * bw + bx;
                 const int16_t *blk = ch_base + (size_t)b * 64u;
                 int dc_nz = (dc_dpcm && blk[0] != 0) ? 1 : 0;
                 int left_cbf = (bx > 0) ? (int)cbf_row[bx - 1] : 0;
                 int top_cbf = (by > 0) ? (int)cbf_row[bx] : 0;
-                int cbf_ctx = dc_nz * 3 + left_cbf + top_cbf;
+                v3_prob_t *cbf_prob = channel_skip
+                    ? &ctx.cbf_xch[dc_nz * 6 + (int)prev_ac[b] * 3 + left_cbf + top_cbf]
+                    : &ctx.cbf[dc_nz * 3 + left_cbf + top_cbf];
                 int last_nz = z_start - 1;
                 for (int z = 63; z >= z_start; --z) {
                     if (blk[ZIGZAG_UV[z]] != 0) {
@@ -391,12 +430,14 @@ NMR_API int32_t rans_encode_blocks_v3(
                     }
                 }
                 if (last_nz < z_start) {
-                    v3_enc_bin(&eb, &ctx.cbf[cbf_ctx], 0u);
+                    v3_enc_bin(&eb, cbf_prob, 0u);
                     cbf_row[bx] = 0u;
+                    if (channel_skip) prev_ac[b] = 0u;
                     continue;
                 }
-                v3_enc_bin(&eb, &ctx.cbf[cbf_ctx], 1u);
+                v3_enc_bin(&eb, cbf_prob, 1u);
                 cbf_row[bx] = 1u;
+                if (channel_skip) prev_ac[b] = 1u;
                 v3_enc_eob(&eb, &ctx, last_nz - z_start);
                 for (int z = z_start; z < last_nz; ++z) {
                     int16_t v = blk[ZIGZAG_UV[z]];
@@ -422,6 +463,8 @@ NMR_API int32_t rans_encode_blocks_v3(
         }
     }
     if (cbf_row != cbf_stack) free(cbf_row);
+    if (prev_ac && prev_ac != prev_ac_stack) free(prev_ac);
+    if (upper_active && upper_active != upper_skip_stack) free(upper_active);
 
     ensure_rans_tables();
     size_t wcap = eb.len * 2u + 256u;
@@ -458,8 +501,10 @@ NMR_API int32_t rans_encode_blocks_v3(
     }
 
     int32_t pos = 0;
+    uint8_t wire_flags = (uint8_t)((dc_dpcm ? V3_FLAG_DC_DPCM : 0u) |
+                                   (channel_skip ? V3_FLAG_CHANNEL_SKIP : 0u));
     out_buf[pos++] = (uint8_t)V3_TAG;
-    out_buf[pos++] = (uint8_t)(dc_dpcm ? V3_FLAG_DC_DPCM : 0u);
+    out_buf[pos++] = wire_flags;
     out_buf[pos++] = (uint8_t)(active_mask & 0xFFu);
     out_buf[pos++] = (uint8_t)((active_mask >> 8) & 0xFFu);
     if (channels > 16) {
@@ -470,6 +515,102 @@ NMR_API int32_t rans_encode_blocks_v3(
     pos += rans_len;
     free(work);
     return pos;
+}
+
+/* Encode `[C, bh, bw, 64]` natural-order int16 DCT blocks using chunk-reset
+ * online adaptive binary rANS v3 (tag 0x03).
+ * `use_dc_dpcm` bitmask:
+ *   - 0x01 (`V3_FLAG_DC_DPCM`): separate 2D DPCM plane for P-chunk DC.
+ *   - 0x02 (`V3_FLAG_CHANNEL_SKIP`): enable P-chunk Channel-Block Skip mode
+ *     (cross-channel CBF context + upper-KLT block skip mask), emitted on wire
+ *     only when strictly smaller than plain `V3_FLAG_DC_DPCM`.
+ *   - 0x04 (`V3_FLAG_FORCE_CHANNEL_SKIP`): force `V3_FLAG_CHANNEL_SKIP` emission.
+ * Returns exact written byte length, or -1 on error.
+ */
+NMR_API int32_t rans_encode_blocks_v3(
+    const int16_t *blocks,
+    int32_t channels,
+    int32_t bh,
+    int32_t bw,
+    int32_t use_dc_dpcm,
+    uint8_t *out_buf,
+    int32_t out_cap
+) {
+    if (!blocks || !out_buf || channels <= 0 || channels > 32 || bh <= 0 || bw <= 0 || out_cap < 1) {
+        return -1;
+    }
+    const int32_t n_blocks = bh * bw;
+    uint32_t active_mask = 0u;
+    uint32_t dc_active_mask = 0u;
+    uint32_t ac_active_mask = 0u;
+    int64_t total_ac_blocks = 0;
+    int64_t zero_ac_blocks = 0;
+
+    for (int32_t k = 0; k < channels; ++k) {
+        int any_dc = 0;
+        int any_ac = 0;
+        int32_t ch_zero_ac = 0;
+        const int16_t *ch_base = blocks + (size_t)k * (size_t)n_blocks * 64u;
+        for (int32_t b = 0; b < n_blocks; ++b) {
+            const int16_t *blk = ch_base + (size_t)b * 64u;
+            if (blk[0] != 0) any_dc = 1;
+            int blk_ac = 0;
+            for (int i = 1; i < 64; ++i) {
+                if (blk[i] != 0) {
+                    blk_ac = 1;
+                    break;
+                }
+            }
+            if (blk_ac) any_ac = 1;
+            else ch_zero_ac++;
+        }
+        if (any_dc || any_ac) active_mask |= (1u << k);
+        if (any_dc) dc_active_mask |= (1u << k);
+        if (any_ac) {
+            ac_active_mask |= (1u << k);
+            total_ac_blocks += (int64_t)n_blocks;
+            zero_ac_blocks += (int64_t)ch_zero_ac;
+        }
+    }
+
+    if (active_mask == 0u) {
+        out_buf[0] = 0u;
+        return 1;
+    }
+
+    const uint32_t req = (uint32_t)use_dc_dpcm;
+    const int dc_dpcm = (req != 0u) ? 1 : 0;
+    const int force_skip = (dc_dpcm && (req & V3_FLAG_FORCE_CHANNEL_SKIP) != 0u) ? 1 : 0;
+    const int sparse_enough = (zero_ac_blocks >= 4 && zero_ac_blocks * 16 >= total_ac_blocks) ? 1 : 0;
+    const int try_skip = (dc_dpcm && (req & V3_FLAG_CHANNEL_SKIP) != 0u && sparse_enough) ? 1 : 0;
+
+    if (force_skip) {
+        return rans_encode_blocks_v3_inner(
+            blocks, channels, bh, bw, 1, 1, active_mask, dc_active_mask, ac_active_mask, out_buf, out_cap
+        );
+    }
+
+    int32_t base_len = rans_encode_blocks_v3_inner(
+        blocks, channels, bh, bw, dc_dpcm, 0, active_mask, dc_active_mask, ac_active_mask, out_buf, out_cap
+    );
+    if (base_len < 0 || !try_skip || ac_active_mask == 0u) {
+        return base_len;
+    }
+
+    uint8_t *skip_buf = (uint8_t *)malloc((size_t)out_cap);
+    if (!skip_buf) {
+        return base_len;
+    }
+    int32_t skip_len = rans_encode_blocks_v3_inner(
+        blocks, channels, bh, bw, 1, 1, active_mask, dc_active_mask, ac_active_mask, skip_buf, out_cap
+    );
+    if (skip_len > 0 && skip_len < base_len) {
+        memcpy(out_buf, skip_buf, (size_t)skip_len);
+        free(skip_buf);
+        return skip_len;
+    }
+    free(skip_buf);
+    return base_len;
 }
 #endif
 
@@ -486,8 +627,10 @@ static int32_t rans_decode_blocks_v3_inner(
     if (in_len < 2 + mask_bytes + 4) return -1;
 
     uint8_t flags = in_buf[1];
-    if ((flags & ~V3_FLAG_DC_DPCM) != 0u) return -1;
+    if ((flags & ~V3_WIRE_FLAGS_MASK) != 0u) return -1;
     const int dc_dpcm = (flags & V3_FLAG_DC_DPCM) ? 1 : 0;
+    const int channel_skip = (flags & V3_FLAG_CHANNEL_SKIP) ? 1 : 0;
+    if (channel_skip && !dc_dpcm) return -1;
 
     int32_t pos = 2;
     uint32_t active_mask = (uint32_t)in_buf[pos] | ((uint32_t)in_buf[pos + 1] << 8);
@@ -505,17 +648,43 @@ static int32_t rans_decode_blocks_v3_inner(
     uint32_t state = rans_dec_init(&ptr);
     if (state < RANS_L) return -1;
 
+    const int32_t n_blocks = bh * bw;
     uint8_t cbf_stack[256];
     uint8_t *cbf_row = (bw <= 256) ? cbf_stack : (uint8_t *)malloc((size_t)bw);
+    uint8_t prev_ac_stack[256];
+    uint8_t *prev_ac = NULL;
+    uint8_t upper_skip_stack[256];
+    uint8_t *upper_active = NULL;
     if (!cbf_row) return -1;
+    if (channel_skip) {
+        prev_ac = (n_blocks <= 256) ? prev_ac_stack : (uint8_t *)malloc((size_t)n_blocks);
+        upper_active = (n_blocks <= 256) ? upper_skip_stack : (uint8_t *)malloc((size_t)n_blocks);
+        if (!prev_ac || !upper_active) {
+            if (cbf_row != cbf_stack) free(cbf_row);
+            if (prev_ac && prev_ac != prev_ac_stack) free(prev_ac);
+            if (upper_active && upper_active != upper_skip_stack) free(upper_active);
+            return -1;
+        }
+        memset(prev_ac, 0, (size_t)n_blocks);
+        memset(upper_active, 1, (size_t)n_blocks);
+    }
 
     v3_ctx_t ctx;
     v3_ctx_reset(&ctx);
+    const int32_t k_skip = (channels >= 8) ? 6 : channels;
+    int upper_skip_decoded = 0;
+    int has_upper_skip = 0;
 
-    const int32_t n_blocks = bh * bw;
     const size_t ch_bytes = (size_t)n_blocks * 64u * sizeof(int16_t);
     const float default_alpha = (float)(64.0 / 255.0);
     int err = 0;
+
+#define V3_DEC_CLEANUP_ERR() do { \
+    if (cbf_row != cbf_stack) free(cbf_row); \
+    if (prev_ac && prev_ac != prev_ac_stack) free(prev_ac); \
+    if (upper_active && upper_active != upper_skip_stack) free(upper_active); \
+    return -1; \
+} while (0)
 
     for (int32_t k = 0; k < channels; ++k) {
         int16_t *ch_base = out_blocks + (size_t)k * (size_t)n_blocks * 64u;
@@ -536,10 +705,7 @@ static int32_t rans_decode_blocks_v3_inner(
 
         if (dc_dpcm) {
             uint32_t has_dc = v3_dec_bin(&state, &ctx.has_dc, &ptr, end, &err);
-            if (err) {
-                if (cbf_row != cbf_stack) free(cbf_row);
-                return -1;
-            }
+            if (err) V3_DEC_CLEANUP_ERR();
             if (has_dc) {
                 dc_written = 1;
                 for (int32_t by = 0; by < bh; ++by) {
@@ -556,10 +722,7 @@ static int32_t rans_decode_blocks_v3_inner(
                                 &ptr, end, &err
                             );
                         }
-                        if (err) {
-                            if (cbf_row != cbf_stack) free(cbf_row);
-                            return -1;
-                        }
+                        if (err) V3_DEC_CLEANUP_ERR();
                         int16_t dc_val = (int16_t)(pred + res);
                         ch_base[(size_t)idx * 64u] = dc_val;
                         if (out_alphas && dc_val != 0) {
@@ -571,10 +734,7 @@ static int32_t rans_decode_blocks_v3_inner(
             }
 
             uint32_t has_ac = has_dc ? v3_dec_bin(&state, &ctx.has_ac, &ptr, end, &err) : 1u;
-            if (err) {
-                if (cbf_row != cbf_stack) free(cbf_row);
-                return -1;
-            }
+            if (err) V3_DEC_CLEANUP_ERR();
             if (!has_ac) {
                 for (int32_t b = 0; b < n_blocks; ++b) {
                     memset(ch_base + (size_t)b * 64u + 1u, 0, 63u * sizeof(int16_t));
@@ -583,6 +743,23 @@ static int32_t rans_decode_blocks_v3_inner(
                     nmr_finalize_channel_alphas(b_nzcnt, b_nz_abs, out_alphas + (size_t)k * (size_t)N_BANDS);
                 }
                 continue;
+            }
+        }
+
+        if (channel_skip && k >= k_skip && !upper_skip_decoded) {
+            upper_skip_decoded = 1;
+            has_upper_skip = (int)v3_dec_bin(&state, &ctx.has_upper_skip, &ptr, end, &err);
+            if (err) V3_DEC_CLEANUP_ERR();
+            if (has_upper_skip) {
+                for (int32_t by = 0; by < bh; ++by) {
+                    for (int32_t bx = 0; bx < bw; ++bx) {
+                        int32_t b = by * bw + bx;
+                        int l_act = (bx > 0) ? (int)upper_active[b - 1] : 0;
+                        int t_act = (by > 0) ? (int)upper_active[b - bw] : 0;
+                        upper_active[b] = (uint8_t)v3_dec_bin(&state, &ctx.upper_skip[l_act + t_act], &ptr, end, &err);
+                        if (err) V3_DEC_CLEANUP_ERR();
+                    }
+                }
             }
         }
 
@@ -598,23 +775,26 @@ static int32_t rans_decode_blocks_v3_inner(
                 } else {
                     memset(blk, 0, 64u * sizeof(int16_t));
                 }
+                if (channel_skip && has_upper_skip && upper_active[b] == 0u) {
+                    cbf_row[bx] = 0u;
+                    prev_ac[b] = 0u;
+                    continue;
+                }
                 int left_cbf = (bx > 0) ? (int)cbf_row[bx - 1] : 0;
                 int top_cbf = (by > 0) ? (int)cbf_row[bx] : 0;
-                int cbf_ctx = dc_nz * 3 + left_cbf + top_cbf;
-                if (!v3_dec_bin(&state, &ctx.cbf[cbf_ctx], &ptr, end, &err)) {
+                v3_prob_t *cbf_prob = channel_skip
+                    ? &ctx.cbf_xch[dc_nz * 6 + (int)prev_ac[b] * 3 + left_cbf + top_cbf]
+                    : &ctx.cbf[dc_nz * 3 + left_cbf + top_cbf];
+                if (!v3_dec_bin(&state, cbf_prob, &ptr, end, &err)) {
                     cbf_row[bx] = 0u;
-                    if (err) {
-                        if (cbf_row != cbf_stack) free(cbf_row);
-                        return -1;
-                    }
+                    if (channel_skip) prev_ac[b] = 0u;
+                    if (err) V3_DEC_CLEANUP_ERR();
                     continue;
                 }
                 cbf_row[bx] = 1u;
+                if (channel_skip) prev_ac[b] = 1u;
                 int last_nz = z_start + v3_dec_eob(&state, &ctx, &ptr, end, max_eob, &err);
-                if (err) {
-                    if (cbf_row != cbf_stack) free(cbf_row);
-                    return -1;
-                }
+                if (err) V3_DEC_CLEANUP_ERR();
                 for (int z = z_start; z < last_nz; ++z) {
                     int bd = BAND_OF_ZIG[z];
                     if (v3_dec_bin(&state, &ctx.sig[bd], &ptr, end, &err)) {
@@ -629,10 +809,7 @@ static int32_t rans_decode_blocks_v3_inner(
                             b_nz_abs[bd] += (val < 0) ? -(int64_t)val : (int64_t)val;
                         }
                     }
-                    if (err) {
-                        if (cbf_row != cbf_stack) free(cbf_row);
-                        return -1;
-                    }
+                    if (err) V3_DEC_CLEANUP_ERR();
                 }
                 int last_bd = BAND_OF_ZIG[last_nz];
                 int16_t last_val = (int16_t)v3_dec_mag_sign(
@@ -645,10 +822,7 @@ static int32_t rans_decode_blocks_v3_inner(
                     b_nzcnt[last_bd] += 1;
                     b_nz_abs[last_bd] += (last_val < 0) ? -(int64_t)last_val : (int64_t)last_val;
                 }
-                if (err) {
-                    if (cbf_row != cbf_stack) free(cbf_row);
-                    return -1;
-                }
+                if (err) V3_DEC_CLEANUP_ERR();
             }
         }
         if (out_alphas) {
@@ -656,7 +830,11 @@ static int32_t rans_decode_blocks_v3_inner(
         }
     }
 
+#undef V3_DEC_CLEANUP_ERR
+
     if (cbf_row != cbf_stack) free(cbf_row);
+    if (prev_ac && prev_ac != prev_ac_stack) free(prev_ac);
+    if (upper_active && upper_active != upper_skip_stack) free(upper_active);
     if (err || state != RANS_L || ptr != end) return -1;
     return 0;
 }
