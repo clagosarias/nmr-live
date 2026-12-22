@@ -379,7 +379,34 @@ NMR_API int32_t nmr_klt_project_f32(
 }
 #endif
 
-/* Fused single-threaded KLT unprojection:
+typedef struct {
+    const float *mat;
+    const float *z;
+    const float *means;
+    int32_t channels;
+    int64_t n_spatial;
+    int64_t ch_stride;
+    int64_t n_tiles;
+    float *out;
+} klt_unproject_ctx_t;
+
+static void klt_unproject_worker(int tid, int n_threads, void *arg) {
+    const klt_unproject_ctx_t *c = (const klt_unproject_ctx_t *)arg;
+    const int64_t t_start = (c->n_tiles * (int64_t)tid) / (int64_t)n_threads;
+    const int64_t t_end = (c->n_tiles * (int64_t)(tid + 1)) / (int64_t)n_threads;
+    for (int64_t t = t_start; t < t_end; ++t) {
+        int64_t i0 = t * KLT_SPATIAL_TILE;
+        int64_t tile_n = c->n_spatial - i0;
+        if (tile_n > KLT_SPATIAL_TILE) tile_n = KLT_SPATIAL_TILE;
+        klt_gemm_tile_f32(
+            c->mat, c->z + i0, c->means,
+            c->channels, tile_n, c->ch_stride,
+            c->out + i0, c->n_spatial
+        );
+    }
+}
+
+/* Fused KLT unprojection (parallelized across spatial tiles on multi-core hosts):
  *   out[k, i] = sum_c mat[k, c] * z[c, i] + means[k]
  * `means` is optional (NULL skips bias addition).
  */
@@ -395,6 +422,26 @@ NMR_API int32_t nmr_klt_unproject_f32(
     if (channels < 0 || n_spatial < 0 || ch_stride < n_spatial) return -1;
     if (channels == 0 || n_spatial == 0) return 0;
     if (!mat || !z || !out) return -1;
+
+    const int64_t n_tiles = (n_spatial + KLT_SPATIAL_TILE - 1) / KLT_SPATIAL_TILE;
+    int req_threads = nmr_effective_thread_count();
+    if (n_tiles >= 2 && req_threads >= 2) {
+        if ((int64_t)req_threads > n_tiles) {
+            req_threads = (int)n_tiles;
+        }
+        klt_unproject_ctx_t ctx = {
+            .mat = mat,
+            .z = z,
+            .means = means,
+            .channels = channels,
+            .n_spatial = n_spatial,
+            .ch_stride = ch_stride,
+            .n_tiles = n_tiles,
+            .out = out,
+        };
+        nmr_pool_dispatch(klt_unproject_worker, &ctx, req_threads);
+        return 0;
+    }
 
     for (int64_t i0 = 0; i0 < n_spatial; i0 += KLT_SPATIAL_TILE) {
         int64_t tile_n = n_spatial - i0;
