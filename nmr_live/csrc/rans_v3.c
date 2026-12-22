@@ -612,6 +612,110 @@ NMR_API int32_t rans_encode_blocks_v3(
     free(skip_buf);
     return base_len;
 }
+
+/* Encode `[C, bh, bw, 64]` natural-order int16 DCT blocks into a 3-tier
+ * prefix-decodable Progressive KLT payload (tag `0x04`, `V3_PROG_TAG`).
+ * Tier boundaries follow `nmr_prog_tier_bounds(channels)`:
+ *   - C=16: Tier 0 [0..5], Tier 1 [6..10], Tier 2 [11..15]
+ * Each non-empty tier is an independent rANS v3 (`0x03`) or all-zero (`0x00`)
+ * bitstream so decoders or transports can truncate cleanly at any tier boundary.
+ * Returns exact written byte length, or -1 on error.
+ */
+NMR_API int32_t rans_encode_blocks_v3_progressive(
+    const int16_t *blocks,
+    int32_t channels,
+    int32_t bh,
+    int32_t bw,
+    int32_t use_dc_dpcm,
+    uint8_t *out_buf,
+    int32_t out_cap
+) {
+    if (!blocks || !out_buf || channels <= 0 || channels > 32 || bh <= 0 || bw <= 0 || out_cap < 1) {
+        return -1;
+    }
+    const int32_t n_blocks = bh * bw;
+    const size_t total_coeffs = (size_t)channels * (size_t)n_blocks * 64u;
+    int any_nz = 0;
+    for (size_t i = 0; i < total_coeffs; ++i) {
+        if (blocks[i] != 0) {
+            any_nz = 1;
+            break;
+        }
+    }
+    if (!any_nz) {
+        out_buf[0] = 0u;
+        return 1;
+    }
+
+    int32_t tier_ends[V3_PROG_NUM_TIERS];
+    nmr_prog_tier_bounds(channels, tier_ends);
+
+    uint8_t *tmp = (uint8_t *)malloc((size_t)out_cap);
+    if (!tmp) {
+        return -1;
+    }
+
+    int32_t tier_lens[V3_PROG_NUM_TIERS] = {0, 0, 0};
+    int32_t tmp_pos = 0;
+    for (int t = 0; t < V3_PROG_NUM_TIERS; ++t) {
+        int32_t c0 = (t == 0) ? 0 : tier_ends[t - 1];
+        int32_t c1 = tier_ends[t];
+        int32_t ct = c1 - c0;
+        if (ct <= 0) {
+            tier_lens[t] = 0;
+            continue;
+        }
+        int32_t rem = out_cap - tmp_pos;
+        if (rem < 1) {
+            free(tmp);
+            return -1;
+        }
+        const int16_t *t_blocks = blocks + (size_t)c0 * (size_t)n_blocks * 64u;
+        int32_t t_len = rans_encode_blocks_v3(
+            t_blocks, ct, bh, bw, use_dc_dpcm, tmp + tmp_pos, rem
+        );
+        if (t_len < 1) {
+            free(tmp);
+            return -1;
+        }
+        tier_lens[t] = t_len;
+        tmp_pos += t_len;
+    }
+
+    int long_len = 0;
+    for (int t = 0; t < V3_PROG_NUM_TIERS; ++t) {
+        if (tier_lens[t] > 0xFFFF) {
+            long_len = 1;
+            break;
+        }
+    }
+    int32_t hdr_len = 2 + V3_PROG_NUM_TIERS * (long_len ? 4 : 2);
+    if (hdr_len + tmp_pos > out_cap) {
+        free(tmp);
+        return -1;
+    }
+
+    int32_t pos = 0;
+    out_buf[pos++] = (uint8_t)V3_PROG_TAG;
+    out_buf[pos++] = (uint8_t)((uint32_t)(V3_PROG_NUM_TIERS - 1) |
+                               (long_len ? V3_PROG_FLAG_LONG_LEN : 0u));
+    for (int t = 0; t < V3_PROG_NUM_TIERS; ++t) {
+        uint32_t v = (uint32_t)tier_lens[t];
+        if (long_len) {
+            out_buf[pos++] = (uint8_t)((v >> 24) & 0xFFu);
+            out_buf[pos++] = (uint8_t)((v >> 16) & 0xFFu);
+            out_buf[pos++] = (uint8_t)((v >> 8) & 0xFFu);
+            out_buf[pos++] = (uint8_t)(v & 0xFFu);
+        } else {
+            out_buf[pos++] = (uint8_t)((v >> 8) & 0xFFu);
+            out_buf[pos++] = (uint8_t)(v & 0xFFu);
+        }
+    }
+    memcpy(out_buf + pos, tmp, (size_t)tmp_pos);
+    pos += tmp_pos;
+    free(tmp);
+    return pos;
+}
 #endif
 
 static int32_t rans_decode_blocks_v3_inner(
@@ -839,10 +943,192 @@ static int32_t rans_decode_blocks_v3_inner(
     return 0;
 }
 
+static void v3_zero_channel_range(
+    int16_t *out_blocks,
+    float *out_alphas,
+    int32_t c0,
+    int32_t c1,
+    int32_t n_blocks
+) {
+    if (c1 <= c0) return;
+    const size_t count = (size_t)(c1 - c0);
+    memset(
+        out_blocks + (size_t)c0 * (size_t)n_blocks * 64u,
+        0,
+        count * (size_t)n_blocks * 64u * sizeof(int16_t)
+    );
+    if (out_alphas) {
+        const float default_alpha = (float)(64.0 / 255.0);
+        float *dst = out_alphas + (size_t)c0 * (size_t)N_BANDS;
+        for (size_t i = 0; i < count * (size_t)N_BANDS; ++i) {
+            dst[i] = default_alpha;
+        }
+    }
+}
+
+static int32_t rans_decode_blocks_v3_progressive(
+    const uint8_t *in_buf,
+    int32_t in_len,
+    int32_t channels,
+    int32_t bh,
+    int32_t bw,
+    int32_t max_tier,
+    int16_t *out_blocks,
+    float *out_alphas,
+    int32_t *out_decoded_channels
+) {
+    if (in_len < 2) return -1;
+    const uint8_t prog_flags = in_buf[1];
+    if ((prog_flags & ~V3_PROG_WIRE_FLAGS_MASK) != 0u) return -1;
+    const int32_t n_tiers = (int32_t)(prog_flags & V3_PROG_FLAG_TIERS_MASK) + 1;
+    if (n_tiers != V3_PROG_NUM_TIERS) return -1;
+    const int long_len = (prog_flags & V3_PROG_FLAG_LONG_LEN) ? 1 : 0;
+    const int32_t hdr_len = 2 + V3_PROG_NUM_TIERS * (long_len ? 4 : 2);
+    if (in_len < hdr_len) return -1;
+
+    int32_t tier_ends[V3_PROG_NUM_TIERS];
+    nmr_prog_tier_bounds(channels, tier_ends);
+
+    uint64_t tier_lens[V3_PROG_NUM_TIERS];
+    int32_t pos = 2;
+    for (int t = 0; t < V3_PROG_NUM_TIERS; ++t) {
+        uint32_t v;
+        if (long_len) {
+            v = ((uint32_t)in_buf[pos] << 24) |
+                ((uint32_t)in_buf[pos + 1] << 16) |
+                ((uint32_t)in_buf[pos + 2] << 8) |
+                (uint32_t)in_buf[pos + 3];
+            pos += 4;
+        } else {
+            v = ((uint32_t)in_buf[pos] << 8) | (uint32_t)in_buf[pos + 1];
+            pos += 2;
+        }
+        int32_t c0 = (t == 0) ? 0 : tier_ends[t - 1];
+        int32_t ct = tier_ends[t] - c0;
+        if (ct == 0 && v != 0u) return -1;
+        if (ct > 0 && v == 0u) return -1;
+        tier_lens[t] = (uint64_t)v;
+    }
+
+    const uint64_t end_0 = (uint64_t)hdr_len + tier_lens[0];
+    const uint64_t end_1 = end_0 + tier_lens[1];
+    const uint64_t end_2 = end_1 + tier_lens[2];
+    const uint64_t u_in_len = (uint64_t)in_len;
+
+    /* Accept exact full payload or clean prefix truncation at a tier boundary. */
+    int32_t present_max_tier = -1;
+    if (u_in_len == end_2) {
+        present_max_tier = 2;
+    } else if (u_in_len == end_1) {
+        present_max_tier = 1;
+    } else if (u_in_len == end_0) {
+        present_max_tier = 0;
+    } else {
+        return -1;
+    }
+
+    const int32_t decode_max_tier = (max_tier < present_max_tier) ? max_tier : present_max_tier;
+    const int32_t n_blocks = bh * bw;
+    uint64_t off = (uint64_t)hdr_len;
+
+    for (int t = 0; t <= decode_max_tier; ++t) {
+        const int32_t c0 = (t == 0) ? 0 : tier_ends[t - 1];
+        const int32_t c1 = tier_ends[t];
+        const int32_t ct = c1 - c0;
+        const uint64_t t_len = tier_lens[t];
+        if (ct == 0) {
+            off += t_len;
+            continue;
+        }
+        const uint8_t *t_ptr = in_buf + (size_t)off;
+        if (t_ptr[0] == 0u) {
+            if (t_len != 1u) return -1;
+            v3_zero_channel_range(out_blocks, out_alphas, c0, c1, n_blocks);
+        } else if (t_ptr[0] == V3_TAG) {
+            if (t_len > (uint64_t)INT32_MAX) return -1;
+            int32_t rc = rans_decode_blocks_v3_inner(
+                t_ptr,
+                (int32_t)t_len,
+                ct,
+                bh,
+                bw,
+                out_blocks + (size_t)c0 * (size_t)n_blocks * 64u,
+                out_alphas ? (out_alphas + (size_t)c0 * (size_t)N_BANDS) : NULL
+            );
+            if (rc != 0) return -1;
+        } else {
+            return -1;
+        }
+        off += t_len;
+    }
+
+    const int32_t decoded_ch = tier_ends[decode_max_tier];
+    if (decoded_ch < channels) {
+        v3_zero_channel_range(out_blocks, out_alphas, decoded_ch, channels, n_blocks);
+    }
+    if (out_decoded_channels) {
+        *out_decoded_channels = decoded_ch;
+    }
+    return 0;
+}
+
+/* Decode NMR2 chunk rANS block payload with explicit 2D grid `(bh, bw)`,
+ * optional progressive tier cap `max_tier` (0=Base, 1=Base+Mid, 2=Full),
+ * and optional inline per-channel band alpha derivation `[channels, 6]`.
+ * Dispatches tag 0x00 (all-zero), tag 0x01 (legacy v1), tag 0x03 (adaptive binary v3),
+ * tag 0x04 (progressive 3-tier KLT v3), and tag 0x80|flags (adaptive v2).
+ */
+NMR_API int32_t rans_decode_blocks_2d_with_alphas_tier(
+    const uint8_t *in_buf,
+    int32_t in_len,
+    int32_t channels,
+    int32_t bh,
+    int32_t bw,
+    int32_t max_tier,
+    int16_t *out_blocks,
+    float *out_alphas,
+    int32_t *out_decoded_channels
+) {
+    if (!in_buf || !out_blocks || in_len < 1 || channels <= 0 || channels > 32 || bh <= 0 || bw <= 0) {
+        return -1;
+    }
+    if (max_tier < 0 || max_tier >= V3_PROG_NUM_TIERS) {
+        return -1;
+    }
+    int64_t n_blocks_64 = (int64_t)bh * (int64_t)bw;
+    if (n_blocks_64 <= 0 || n_blocks_64 > INT32_MAX) {
+        return -1;
+    }
+    if (in_buf[0] == 0u) {
+        if (in_len != 1) return -1;
+        v3_zero_channel_range(out_blocks, out_alphas, 0, channels, (int32_t)n_blocks_64);
+        if (out_decoded_channels) *out_decoded_channels = 0;
+        return 0;
+    }
+    if (in_buf[0] == V3_PROG_TAG) {
+        return rans_decode_blocks_v3_progressive(
+            in_buf, in_len, channels, bh, bw, max_tier, out_blocks, out_alphas, out_decoded_channels
+        );
+    }
+    if (in_buf[0] == V3_TAG) {
+        int32_t rc = rans_decode_blocks_v3_inner(in_buf, in_len, channels, bh, bw, out_blocks, out_alphas);
+        if (rc == 0 && out_decoded_channels) *out_decoded_channels = channels;
+        return rc;
+    }
+#if !defined(NMR_DISABLE_LEGACY_V12)
+    int32_t rc = rans_decode_blocks(in_buf, in_len, channels, bh, bw, out_blocks);
+    if (rc == 0 && out_alphas) {
+        rc = nmr_extract_rans_band_alphas(in_buf, in_len, channels, out_alphas);
+    }
+    if (rc == 0 && out_decoded_channels) *out_decoded_channels = channels;
+    return rc;
+#else
+    return -1;
+#endif
+}
+
 /* Decode NMR2 chunk rANS block payload with explicit 2D grid `(bh, bw)` and
- * optionally derive per-channel band alphas `[channels, 6]` inline for v3:
- * dispatches tag 0x00 (all-zero), tag 0x01 (legacy v1), tag 0x03 (adaptive binary v3),
- * and tag 0x80|flags (adaptive v2).
+ * optionally derive per-channel band alphas `[channels, 6]` inline for v3/v3-prog.
  */
 NMR_API int32_t rans_decode_blocks_2d_with_alphas(
     const uint8_t *in_buf,
@@ -853,35 +1139,9 @@ NMR_API int32_t rans_decode_blocks_2d_with_alphas(
     int16_t *out_blocks,
     float *out_alphas
 ) {
-    if (!in_buf || !out_blocks || in_len < 1 || channels <= 0 || channels > 32 || bh <= 0 || bw <= 0) {
-        return -1;
-    }
-    int64_t n_blocks_64 = (int64_t)bh * (int64_t)bw;
-    if (n_blocks_64 <= 0 || n_blocks_64 > INT32_MAX) {
-        return -1;
-    }
-    if (in_buf[0] == 0u) {
-        memset(out_blocks, 0, (size_t)channels * (size_t)n_blocks_64 * 64u * sizeof(int16_t));
-        if (out_alphas) {
-            const float default_alpha = (float)(64.0 / 255.0);
-            for (size_t i = 0; i < (size_t)channels * (size_t)N_BANDS; ++i) {
-                out_alphas[i] = default_alpha;
-            }
-        }
-        return 0;
-    }
-    if (in_buf[0] == V3_TAG) {
-        return rans_decode_blocks_v3_inner(in_buf, in_len, channels, bh, bw, out_blocks, out_alphas);
-    }
-#if !defined(NMR_DISABLE_LEGACY_V12)
-    int32_t rc = rans_decode_blocks(in_buf, in_len, channels, bh, bw, out_blocks);
-    if (rc == 0 && out_alphas) {
-        rc = nmr_extract_rans_band_alphas(in_buf, in_len, channels, out_alphas);
-    }
-    return rc;
-#else
-    return -1;
-#endif
+    return rans_decode_blocks_2d_with_alphas_tier(
+        in_buf, in_len, channels, bh, bw, V3_PROG_NUM_TIERS - 1, out_blocks, out_alphas, NULL
+    );
 }
 
 /* Decode NMR2 chunk rANS block payload with explicit 2D grid `(bh, bw)`. */

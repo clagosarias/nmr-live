@@ -20,9 +20,14 @@ NMR2_FLAG_COMPACT_MOTION = 0x02
 NMR2_FLAG_QUARTERPEL_MV = 0x04
 NMR2_FLAG_ADAPTIVE_KLT = 0x08
 NMR2_FLAG_OBMC = 0x10
+NMR2_FLAG_PROGRESSIVE_KLT = 0x20
 NMR2_FLAG_CHANNEL_SKIP = 0x40
+NMR2_PROGRESSIVE_TIERS = 3
 _NMR2_RANS_V3_TAG = 0x03
+_NMR2_RANS_V3_PROG_TAG = 0x04
 _NMR2_V3_FLAG_CHANNEL_SKIP = 0x02
+_NMR2_V3_PROG_FLAG_LONG_LEN = 0x04
+_NMR2_V3_PROG_WIRE_FLAGS_MASK = 0x07
 _HEADER_STRUCT = struct.Struct(">4sBBBBHHHHHHHHHI")
 
 # (q_step, deadzone_ratio) per quality tier Q1..Q5 for NMR1
@@ -155,24 +160,146 @@ class NmrlHeader:
         }
 
 
-def _chunk_uses_v3_channel_skip(chunk: bytes, channels: int) -> bool:
+def progressive_tier_bounds(channels: int) -> tuple[int, int, int]:
+    """Return exclusive KLT channel upper bounds ``(tier0_end, tier1_end, tier2_end)``.
+
+    For standard Wan 2.1 ``channels=16``, returns ``(6, 11, 16)``:
+      - Tier 0 (Base):   ``ch 0..5``
+      - Tier 1 (Mid):    ``ch 6..10``
+      - Tier 2 (Detail): ``ch 11..15``
+    """
+    if channels <= 0 or channels > 32:
+        raise ValueError(f"Expected 1 <= channels <= 32, got {channels}")
+    return ((channels * 6 + 15) // 16, (channels * 11 + 15) // 16, channels)
+
+
+def _chunk_rans_offset(chunk: bytes | memoryview, channels: int) -> int | None:
+    """Return byte offset of the rANS DCT payload inside an NMR2 chunk, or None if invalid."""
+    n = len(chunk)
+    if n < 2:
+        return None
+    tag = chunk[0]
+    if tag in (_V2_TAG_I, _V2_TAG_MIDSTREAM_I, _V2_TAG_MIDSTREAM_I_FINE):
+        return 1
+    if tag == _V2_TAG_KLT_REFRESH_I:
+        off = 1 + channels * 4 + channels * channels * 4
+        return off if off < n else None
+    if tag == _V2_TAG_P:
+        if 1 + _P_CHUNK_HDR.size > n:
+            return None
+        l_mv8, l_sf, l_sub, _ = _P_CHUNK_HDR.unpack_from(chunk, 1)
+        off = 1 + _P_CHUNK_HDR.size + l_mv8 + l_sf + l_sub
+        return off if off < n else None
+    if tag in _V2_COMPACT_P_TAGS:
+        off = 1 + ((channels * 4 + channels * channels * 4) if tag == _V2_TAG_KLT_REFRESH_P else 0)
+        if off >= n:
+            return None
+        p_flags = chunk[off]
+        hdr_struct = _P_CHUNK_HDR if (p_flags & _P_V2_FLAG_LONG_LEN) else _P_V2_CHUNK_HDR_COMPACT
+        if off + 1 + hdr_struct.size > n:
+            return None
+        l_mv8, l_sf, l_sub, _ = hdr_struct.unpack_from(chunk, off + 1)
+        rans_off = off + 1 + hdr_struct.size + l_mv8 + l_sf + l_sub
+        return rans_off if rans_off < n else None
+    return None
+
+
+def _parse_v3_progressive_header(
+    rans_buf: bytes | memoryview,
+) -> tuple[int, tuple[int, int, int], int] | None:
+    """Parse a ``V3_PROG_TAG (0x04)`` header, returning ``(hdr_len, (l0, l1, l2), present_max_tier)``."""
+    n = len(rans_buf)
+    if n < 2 or rans_buf[0] != _NMR2_RANS_V3_PROG_TAG:
+        return None
+    pflags = rans_buf[1]
+    if (pflags & ~_NMR2_V3_PROG_WIRE_FLAGS_MASK) != 0 or (pflags & 0x03) != (NMR2_PROGRESSIVE_TIERS - 1):
+        return None
+    long_len = (pflags & _NMR2_V3_PROG_FLAG_LONG_LEN) != 0
+    fmt = ">III" if long_len else ">HHH"
+    hdr_len = 2 + (12 if long_len else 6)
+    if n < hdr_len:
+        return None
+    l0, l1, l2 = struct.unpack_from(fmt, rans_buf, 2)
+    end0 = hdr_len + l0
+    end1 = end0 + l1
+    end2 = end1 + l2
+    if n == end2:
+        present = 2
+    elif n == end1:
+        present = 1
+    elif n == end0:
+        present = 0
+    else:
+        return None
+    return hdr_len, (l0, l1, l2), present
+
+
+def _chunk_uses_v3_progressive(chunk: bytes | memoryview, channels: int) -> bool:
+    """Return True if an NMR2 chunk carries a Progressive KLT (tag 0x04) rANS payload."""
+    rans_off = _chunk_rans_offset(chunk, channels)
+    return rans_off is not None and chunk[rans_off] == _NMR2_RANS_V3_PROG_TAG
+
+
+def _chunk_uses_v3_channel_skip(chunk: bytes | memoryview, channels: int) -> bool:
     """Return True if a compact NMR2 P-chunk carries rANS v3 Channel-Block Skip (flag 0x02)."""
     if not chunk or chunk[0] not in _V2_COMPACT_P_TAGS:
         return False
-    off = 1 + ((channels * 4 + channels * channels * 4) if chunk[0] == _V2_TAG_KLT_REFRESH_P else 0)
-    if off >= len(chunk):
+    rans_off = _chunk_rans_offset(chunk, channels)
+    if rans_off is None:
         return False
-    p_flags = chunk[off]
-    hdr_struct = _P_CHUNK_HDR if (p_flags & _P_V2_FLAG_LONG_LEN) else _P_V2_CHUNK_HDR_COMPACT
-    if off + 1 + hdr_struct.size > len(chunk):
-        return False
-    l_mv8, l_sf, l_sub, _ = hdr_struct.unpack_from(chunk, off + 1)
-    rans_off = off + 1 + hdr_struct.size + l_mv8 + l_sf + l_sub
-    return (
-        rans_off + 1 < len(chunk)
-        and chunk[rans_off] == _NMR2_RANS_V3_TAG
-        and (chunk[rans_off + 1] & _NMR2_V3_FLAG_CHANNEL_SKIP) != 0
-    )
+    tag = chunk[rans_off]
+    if tag == _NMR2_RANS_V3_TAG:
+        return rans_off + 1 < len(chunk) and (chunk[rans_off + 1] & _NMR2_V3_FLAG_CHANNEL_SKIP) != 0
+    if tag == _NMR2_RANS_V3_PROG_TAG:
+        parsed = _parse_v3_progressive_header(memoryview(chunk)[rans_off:])
+        if parsed is None:
+            return False
+        hdr_len, lens, present = parsed
+        pos = rans_off + hdr_len
+        for t in range(present + 1):
+            tlen = lens[t]
+            if tlen >= 2 and chunk[pos] == _NMR2_RANS_V3_TAG and (chunk[pos + 1] & _NMR2_V3_FLAG_CHANNEL_SKIP) != 0:
+                return True
+            pos += tlen
+    return False
+
+
+def truncate_chunk_tier(chunk: bytes, max_tier: int, channels: int = 16) -> bytes:
+    """Zero-re-encoding prefix truncation of one progressive NMR2 chunk to ``max_tier`` (0, 1, or 2)."""
+    if max_tier not in (0, 1, 2):
+        raise ValueError(f"max_tier must be 0, 1, or 2, got {max_tier}")
+    rans_off = _chunk_rans_offset(chunk, channels)
+    if rans_off is None or chunk[rans_off] != _NMR2_RANS_V3_PROG_TAG:
+        return chunk
+    parsed = _parse_v3_progressive_header(memoryview(chunk)[rans_off:])
+    if parsed is None:
+        raise ValueError("Invalid progressive KLT rANS header in chunk")
+    hdr_len, lens, present = parsed
+    eff = min(max_tier, present)
+    keep_len = rans_off + hdr_len + sum(lens[: eff + 1])
+    return chunk[:keep_len]
+
+
+def truncate_nmrl_tier(data: bytes, max_tier: int) -> bytes:
+    """Strip a progressive NMR2 `.nmrl` container down to ``max_tier`` (0..2) with zero re-encoding.
+
+    Updates only the per-chunk byte lengths in the seek table; chunk headers, motion vectors,
+    transform tables, and remaining tier bitstreams are copied verbatim.
+    """
+    if max_tier not in (0, 1, 2):
+        raise ValueError(f"max_tier must be 0, 1, or 2, got {max_tier}")
+    hdr = unpack_nmrl_header(data)
+    if hdr.version != NMR_VERSION_V2:
+        raise ValueError("truncate_nmrl_tier requires an NMR2 container")
+    mv = memoryview(data)
+    trunc_chunks = [
+        truncate_chunk_tier(bytes(mv[off : off + ln]), max_tier, channels=hdr.channels)
+        for off, ln in zip(hdr.chunk_offsets, hdr.chunk_lengths)
+    ]
+    idx_nbytes = hdr.n_chunks * 4
+    prefix_before_index = bytes(mv[: hdr.payload_offset - idx_nbytes])
+    new_lengths = struct.pack(f">{hdr.n_chunks}I", *(len(c) for c in trunc_chunks))
+    return b"".join([prefix_before_index, new_lengths, *trunc_chunks])
 
 
 def _assemble_nmr2_container(
@@ -192,6 +319,7 @@ def _assemble_nmr2_container(
     ch_w: np.ndarray,
     klt_u: np.ndarray,
     chunk_blobs: list[bytes],
+    progressive: bool = False,
 ) -> bytes:
     """Serialize header, transform tables, seek table, and chunk payloads into NMR2 bytes."""
     n_chunks = len(chunk_blobs)
@@ -202,6 +330,8 @@ def _assemble_nmr2_container(
         flags |= NMR2_FLAG_COMPACT_MOTION | NMR2_FLAG_QUARTERPEL_MV | NMR2_FLAG_OBMC
     if any(b and b[0] in _V2_KLT_REFRESH_TAGS for b in chunk_blobs):
         flags |= NMR2_FLAG_ADAPTIVE_KLT
+    if progressive or any(_chunk_uses_v3_progressive(b, channels) for b in chunk_blobs):
+        flags |= NMR2_FLAG_PROGRESSIVE_KLT
     if any(_chunk_uses_v3_channel_skip(b, channels) for b in chunk_blobs):
         flags |= NMR2_FLAG_CHANNEL_SKIP
     prompt_bytes = prompt.encode("utf-8")
@@ -449,3 +579,47 @@ def audit_nmrl(data: bytes) -> dict[str, int]:
         audit["metadata"] = exact_meta
     assert sum(audit.values()) == len(data), f"{sum(audit.values())} != {len(data)}"
     return audit
+
+
+def audit_nmrl_tiers(data: bytes) -> dict[str, int]:
+    """Reconcile 100% of wire bytes in an NMR2 container broken down by Progressive KLT tier."""
+    base = audit_nmrl(data)
+    hdr = unpack_nmrl_header(data)
+    mv = memoryview(data)
+    motion_and_headers = 0
+    tier0_base = 0
+    tier1_mid = 0
+    tier2_detail = 0
+    for off, ln in zip(hdr.chunk_offsets, hdr.chunk_lengths):
+        chunk = mv[off : off + ln]
+        rans_off = _chunk_rans_offset(chunk, hdr.channels) if hdr.version == NMR_VERSION_V2 else None
+        if rans_off is None:
+            tier0_base += ln
+            continue
+        rans_buf = chunk[rans_off:]
+        if rans_buf and rans_buf[0] == _NMR2_RANS_V3_PROG_TAG:
+            parsed = _parse_v3_progressive_header(rans_buf)
+            if parsed is None:
+                raise ValueError("Invalid progressive KLT rANS header during tier audit")
+            hdr_len, (l0, l1, l2), present = parsed
+            motion_and_headers += rans_off + hdr_len
+            tier0_base += l0
+            if present >= 1:
+                tier1_mid += l1
+            if present >= 2:
+                tier2_detail += l2
+        else:
+            motion_and_headers += rans_off
+            tier0_base += ln - rans_off
+    result = {
+        "header": base["header"],
+        "metadata": base["metadata"],
+        "scales": base["scales"],
+        "chunk_index": base["chunk_index"],
+        "motion_and_headers": motion_and_headers,
+        "tier0_base": tier0_base,
+        "tier1_mid": tier1_mid,
+        "tier2_detail": tier2_detail,
+    }
+    assert sum(result.values()) == len(data), f"{sum(result.values())} != {len(data)}"
+    return result

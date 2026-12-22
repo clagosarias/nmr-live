@@ -23,6 +23,7 @@ from nmr_live._codec_wire import (
     NMR2_FLAG_COMPACT_MOTION,
     NMR2_FLAG_MIDSTREAM_INTRA,
     NMR2_FLAG_OBMC,
+    NMR2_FLAG_PROGRESSIVE_KLT,
     NMR2_FLAG_QUARTERPEL_MV,
     NMR_VERSION_V2,
     QUALITY_TIERS,
@@ -39,6 +40,7 @@ from nmr_live._codec_wire import (
     _V2_TAG_KLT_REFRESH_P,
     _assemble_nmr2_container,
     _chunk_uses_v3_channel_skip,
+    _chunk_uses_v3_progressive,
     _pack_nmr2_live_init,
 )
 from nmr_live.mc_mlx import WAN21_CH_WEIGHTS, fit_klt_transform
@@ -59,6 +61,7 @@ class Nmr2LivePacker:
         metadata: dict[str, Any] | None = None,
         stats: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
         channel_skip: bool = True,
+        progressive: bool = False,
     ) -> None:
         if quality not in QUALITY_TIERS:
             raise ValueError(f"Invalid quality tier: {quality} (expected 1..5)")
@@ -70,6 +73,7 @@ class Nmr2LivePacker:
         self.prompt = prompt
         self.metadata: dict[str, Any] = dict(metadata or {})
         self.channel_skip: bool = bool(channel_skip)
+        self.progressive: bool = bool(progressive)
 
         self.channels: int = 0
         self.lat_h: int = 0
@@ -146,6 +150,8 @@ class Nmr2LivePacker:
             flags |= NMR2_FLAG_MIDSTREAM_INTRA
         if any(b and b[0] in _V2_KLT_REFRESH_TAGS for b in self.chunk_blobs):
             flags |= NMR2_FLAG_ADAPTIVE_KLT
+        if self.progressive or any(_chunk_uses_v3_progressive(b, self.channels) for b in self.chunk_blobs):
+            flags |= NMR2_FLAG_PROGRESSIVE_KLT
         if any(_chunk_uses_v3_channel_skip(b, self.channels) for b in self.chunk_blobs):
             flags |= NMR2_FLAG_CHANNEL_SKIP
         return _pack_nmr2_live_init(
@@ -190,6 +196,7 @@ class Nmr2LivePacker:
                     is_key_p=True,
                     step_mult=_V2_LDP_KEY_P_QP_MULT,
                     channel_skip=self.channel_skip,
+                    progressive=self.progressive,
                 )
                 if cand_blob[0] == _V2_TAG_KEY_P:
                     header = (
@@ -200,9 +207,13 @@ class Nmr2LivePacker:
                     blob = header + cand_blob[1:]
                     z_hat_cur = z_hat_cand
                 else:
-                    blob, z_hat_cur = _encode_v2_klt_refresh_chunk(z_klt, self.means, self.klt_u, self.base_step)
+                    blob, z_hat_cur = _encode_v2_klt_refresh_chunk(
+                        z_klt, self.means, self.klt_u, self.base_step, progressive=self.progressive
+                    )
             else:
-                blob, z_hat_cur = _encode_v2_klt_refresh_chunk(z_klt, self.means, self.klt_u, self.base_step)
+                blob, z_hat_cur = _encode_v2_klt_refresh_chunk(
+                    z_klt, self.means, self.klt_u, self.base_step, progressive=self.progressive
+                )
             self._chunks_since_refresh = 0
             self._chunks_since_klt_update = 1
         else:
@@ -218,6 +229,7 @@ class Nmr2LivePacker:
                 is_key_p=is_key_p,
                 step_mult=step_mult,
                 channel_skip=self.channel_skip,
+                progressive=self.progressive,
             )
             if blob[0] in _V2_REFRESH_TAGS:
                 self._chunks_since_refresh = 0
@@ -317,6 +329,7 @@ class Nmr2LivePacker:
             ch_w=self.ch_w,
             klt_u=self._init_klt_u,
             chunk_blobs=self.chunk_blobs,
+            progressive=self.progressive,
         )
 
 
@@ -387,9 +400,17 @@ class Nmr2LiveUnpacker:
     def z_hat_prev(self) -> np.ndarray | None:
         return self._state.z_hat_prev
 
-    def decode_chunk(self, chunk_bytes: bytes, *, capture_motion: bool = False) -> np.ndarray:
+    def decode_chunk(
+        self,
+        chunk_bytes: bytes,
+        *,
+        capture_motion: bool = False,
+        max_tier: int = 2,
+    ) -> np.ndarray:
         """Decode one arriving NMR2 chunk blob into denormalized latent ``[1, C, 1, H, W]``."""
-        denorm = self._state.decode_chunk(chunk_bytes, unproject=True, capture_motion=capture_motion)
+        denorm = self._state.decode_chunk(
+            chunk_bytes, unproject=True, capture_motion=capture_motion, max_tier=max_tier
+        )
         assert denorm is not None
         return denorm[None, :, None, :, :]
 

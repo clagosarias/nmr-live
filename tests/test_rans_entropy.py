@@ -1123,3 +1123,91 @@ def test_rans_cached_cdf_lut_exact_parity_and_collision_safety():
         assert np.array_equal(arr, decode_int8_rans(enc, len(arr)))
         assert np.array_equal(arr, decode_int8_rans(enc, len(arr)))
         assert ctypes.c_uint8(_p0).value >= 1
+
+
+def test_rans_v3_progressive_klt_tiers_prefix_truncation_and_validation():
+    import struct
+    from nmr_live._codec_wire import progressive_tier_bounds
+    from nmr_live.rans import (
+        RANS_V3_PROG_TAG,
+        decode_dct_blocks_rans,
+        encode_dct_blocks_rans,
+    )
+
+    rng = np.random.default_rng(202622)
+
+    # 1. Exact roundtrip + logical max_tier + physical prefix truncation across channel counts
+    for channels in (1, 2, 4, 8, 16, 20, 32):
+        bh, bw = 4, 4
+        t0, t1, t2 = progressive_tier_bounds(channels)
+        assert 1 <= t0 <= t1 <= t2 == channels
+        if channels == 16:
+            assert (t0, t1, t2) == (6, 11, 16)
+
+        q = np.zeros((channels, bh, bw, 8, 8), dtype=np.int16)
+        for ch in range(channels):
+            q[ch, :, :, 0, 0] = rng.integers(-6, 7, size=(bh, bw), dtype=np.int16)
+            vals = np.round(rng.laplace(0.0, 2.0, size=(bh, bw, 8, 8))).astype(np.int16)
+            mask = rng.random(size=(bh, bw, 8, 8)) < (0.30 if ch < t0 else 0.15)
+            q[ch] = np.where(mask, vals, q[ch])
+
+        for dc_dpcm, ch_skip in ((False, False), (True, False), (True, True)):
+            payload = encode_dct_blocks_rans(
+                q, version=3, dc_dpcm=dc_dpcm, channel_skip=ch_skip, progressive=True
+            )
+            assert payload[0] == RANS_V3_PROG_TAG
+            assert (payload[1] & 0x03) == 2
+
+            # Full decode matches exactly
+            dec_full = decode_dct_blocks_rans(payload, channels, bh, bw, max_tier=2)
+            assert np.array_equal(dec_full, q)
+
+            # Parse tier lengths from header to test physical wire truncation
+            long_len = (payload[1] & 0x04) != 0
+            hdr_len = 2 + (12 if long_len else 6)
+            l0, l1, l2 = struct.unpack_from(">III" if long_len else ">HHH", payload, 2)
+            assert hdr_len + l0 + l1 + l2 == len(payload)
+
+            # Logical max_tier == physical prefix truncation
+            for mt, ch_end, keep_len in (
+                (0, t0, hdr_len + l0),
+                (1, t1, hdr_len + l0 + l1),
+                (2, t2, hdr_len + l0 + l1 + l2),
+            ):
+                dec_logical = decode_dct_blocks_rans(payload, channels, bh, bw, max_tier=mt)
+                dec_phys = decode_dct_blocks_rans(payload[:keep_len], channels, bh, bw, max_tier=2)
+                assert np.array_equal(dec_logical, dec_phys)
+                assert np.array_equal(dec_logical[:ch_end], q[:ch_end])
+                if ch_end < channels:
+                    assert np.count_nonzero(dec_logical[ch_end:]) == 0
+
+    # 2. All-zero blocks emit compact 1-byte 0x00 and decode cleanly at any tier
+    zeros = np.zeros((16, 4, 4, 8, 8), dtype=np.int16)
+    z_pay = encode_dct_blocks_rans(zeros, version=3, dc_dpcm=True, progressive=True)
+    assert z_pay == b"\x00"
+    for mt in (0, 1, 2):
+        assert np.array_equal(decode_dct_blocks_rans(z_pay, 16, 4, 4, max_tier=mt), zeros)
+
+    # 3. Strict validation: mid-tier truncation, trailing byte, bad flags, bad tier count, invalid max_tier
+    q16 = rng.integers(-3, 4, size=(16, 2, 2, 8, 8), dtype=np.int16)
+    p16 = encode_dct_blocks_rans(q16, version=3, dc_dpcm=True, progressive=True)
+    l0, l1, l2 = struct.unpack_from(">HHH", p16, 2)
+    assert l0 > 2 and l1 > 2 and l2 > 2
+    bad_payloads = [
+        p16[:5],  # truncated header
+        p16[: 8 + l0 - 1],  # mid-tier 0 truncation
+        p16[: 8 + l0 + l1 - 1],  # mid-tier 1 truncation
+        p16[:-1],  # mid-tier 2 truncation
+        p16 + b"\x00",  # trailing garbage byte
+        bytes([RANS_V3_PROG_TAG, 0x08 | 0x02]) + p16[2:],  # reserved prog_flags bit
+        bytes([RANS_V3_PROG_TAG, 0x01]) + p16[2:],  # invalid tier count (2 instead of 3)
+        b"\x00\x00",  # trailing byte after all-zero tag
+    ]
+    for bad in bad_payloads:
+        with pytest.raises(ValueError):
+            decode_dct_blocks_rans(bad, 16, 2, 2)
+
+    for bad_tier in (-1, 3, 99):
+        with pytest.raises(ValueError):
+            decode_dct_blocks_rans(p16, 16, 2, 2, max_tier=bad_tier)
+

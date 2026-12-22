@@ -81,6 +81,18 @@ typedef struct {
 #define V3_FLAG_CHANNEL_SKIP 0x02u
 #define V3_FLAG_FORCE_CHANNEL_SKIP 0x04u /* Encoder-only test hint; never written on wire. */
 
+#define V3_PROG_TAG 0x04u
+#define V3_PROG_NUM_TIERS 3
+#define V3_PROG_FLAG_TIERS_MASK 0x03u
+#define V3_PROG_FLAG_LONG_LEN 0x04u
+#define V3_PROG_WIRE_FLAGS_MASK 0x07u
+
+static inline void nmr_prog_tier_bounds(int32_t channels, int32_t out_ends[V3_PROG_NUM_TIERS]) {
+    out_ends[0] = (channels * 6 + 15) / 16;
+    out_ends[1] = (channels * 11 + 15) / 16;
+    out_ends[2] = channels;
+}
+
 typedef struct {
     v3_prob_t cbf[6];
     v3_prob_t cbf_xch[12];
@@ -263,6 +275,17 @@ extern NMR_API int32_t mc_reconstruct_f32(
 );
 
 /* Shared cross-TU decoder entry points (defined in rans_v3.c, rans_streams.c, dct_rdoq.c, klt_c99.c). */
+#if !defined(NMR_DECODER_ONLY)
+extern NMR_API int32_t rans_encode_blocks_v3_progressive(
+    const int16_t *blocks,
+    int32_t channels,
+    int32_t bh,
+    int32_t bw,
+    int32_t use_dc_dpcm,
+    uint8_t *out_buf,
+    int32_t out_cap
+);
+#endif
 extern NMR_API int32_t rans_decode_blocks_2d(
     const uint8_t *in_buf,
     int32_t in_len,
@@ -279,6 +302,17 @@ extern NMR_API int32_t rans_decode_blocks_2d_with_alphas(
     int32_t bw,
     int16_t *out_blocks,
     float *out_alphas
+);
+extern NMR_API int32_t rans_decode_blocks_2d_with_alphas_tier(
+    const uint8_t *in_buf,
+    int32_t in_len,
+    int32_t channels,
+    int32_t bh,
+    int32_t bw,
+    int32_t max_tier,
+    int16_t *out_blocks,
+    float *out_alphas,
+    int32_t *out_decoded_channels
 );
 extern NMR_API int32_t rans_decode_int8_stream(
     const uint8_t *in_buf,
@@ -376,6 +410,14 @@ extern NMR_API int32_t nmr_decoder_decode_chunk(
     const uint8_t *chunk,
     int32_t chunk_len,
     int32_t unproject,
+    float *out_chw
+);
+extern NMR_API int32_t nmr_decoder_decode_chunk_tier(
+    nmr_decoder_t *dec,
+    const uint8_t *chunk,
+    int32_t chunk_len,
+    int32_t unproject,
+    int32_t max_tier,
     float *out_chw
 );
 extern NMR_API int32_t nmr_decoder_reset(
