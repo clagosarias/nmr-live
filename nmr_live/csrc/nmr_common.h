@@ -69,6 +69,60 @@
 #define MC_WASM_FMA(acc, a, b) wasm_f32x4_add((acc), wasm_f32x4_mul((a), (b)))
 #endif
 
+/* Shared 128-bit float32x4 helpers for AVX2, NEON, and WASM SIMD128.
+ * mc_f32x4_lerp matches compiler FP contraction for `w0 * x0 + w1 * x1` on
+ * FMA-capable native targets (x86_64 __FMA__ / ARM64 NEON) and uses separate
+ * mul/add on non-FMA targets (e.g. WASM SIMD128) for bit-exact scalar parity.
+ */
+#if defined(__AVX2__)
+#define MC_HAS_SIMD_F32X4 1
+typedef __m128 mc_f32x4_t;
+static inline mc_f32x4_t mc_f32x4_loadu(const float *p) { return _mm_loadu_ps(p); }
+static inline void mc_f32x4_storeu(float *p, mc_f32x4_t v) { _mm_storeu_ps(p, v); }
+static inline mc_f32x4_t mc_f32x4_splat(float x) { return _mm_set1_ps(x); }
+static inline mc_f32x4_t mc_f32x4_set(float a, float b, float c, float d) { return _mm_setr_ps(a, b, c, d); }
+static inline mc_f32x4_t mc_f32x4_add(mc_f32x4_t a, mc_f32x4_t b) { return _mm_add_ps(a, b); }
+static inline mc_f32x4_t mc_f32x4_mul(mc_f32x4_t a, mc_f32x4_t b) { return _mm_mul_ps(a, b); }
+static inline mc_f32x4_t mc_f32x4_lerp(mc_f32x4_t w0, mc_f32x4_t x0, mc_f32x4_t w1, mc_f32x4_t x1) {
+#if defined(__FMA__)
+    return _mm_fmadd_ps(w0, x0, _mm_mul_ps(w1, x1));
+#else
+    return _mm_add_ps(_mm_mul_ps(w0, x0), _mm_mul_ps(w1, x1));
+#endif
+}
+#elif defined(__ARM_NEON)
+#define MC_HAS_SIMD_F32X4 1
+typedef float32x4_t mc_f32x4_t;
+static inline mc_f32x4_t mc_f32x4_loadu(const float *p) { return vld1q_f32(p); }
+static inline void mc_f32x4_storeu(float *p, mc_f32x4_t v) { vst1q_f32(p, v); }
+static inline mc_f32x4_t mc_f32x4_splat(float x) { return vdupq_n_f32(x); }
+static inline mc_f32x4_t mc_f32x4_set(float a, float b, float c, float d) {
+    const float tmp[4] = {a, b, c, d};
+    return vld1q_f32(tmp);
+}
+static inline mc_f32x4_t mc_f32x4_add(mc_f32x4_t a, mc_f32x4_t b) { return vaddq_f32(a, b); }
+static inline mc_f32x4_t mc_f32x4_mul(mc_f32x4_t a, mc_f32x4_t b) { return vmulq_f32(a, b); }
+static inline mc_f32x4_t mc_f32x4_lerp(mc_f32x4_t w0, mc_f32x4_t x0, mc_f32x4_t w1, mc_f32x4_t x1) {
+#if defined(__ARM_FEATURE_FMA) || defined(__aarch64__)
+    return vfmaq_f32(vmulq_f32(w1, x1), w0, x0);
+#else
+    return vaddq_f32(vmulq_f32(w0, x0), vmulq_f32(w1, x1));
+#endif
+}
+#elif defined(__wasm_simd128__)
+#define MC_HAS_SIMD_F32X4 1
+typedef v128_t mc_f32x4_t;
+static inline mc_f32x4_t mc_f32x4_loadu(const float *p) { return wasm_v128_load(p); }
+static inline void mc_f32x4_storeu(float *p, mc_f32x4_t v) { wasm_v128_store(p, v); }
+static inline mc_f32x4_t mc_f32x4_splat(float x) { return wasm_f32x4_splat(x); }
+static inline mc_f32x4_t mc_f32x4_set(float a, float b, float c, float d) { return wasm_f32x4_make(a, b, c, d); }
+static inline mc_f32x4_t mc_f32x4_add(mc_f32x4_t a, mc_f32x4_t b) { return wasm_f32x4_add(a, b); }
+static inline mc_f32x4_t mc_f32x4_mul(mc_f32x4_t a, mc_f32x4_t b) { return wasm_f32x4_mul(a, b); }
+static inline mc_f32x4_t mc_f32x4_lerp(mc_f32x4_t w0, mc_f32x4_t x0, mc_f32x4_t w1, mc_f32x4_t x1) {
+    return wasm_f32x4_add(wasm_f32x4_mul(w0, x0), wasm_f32x4_mul(w1, x1));
+}
+#endif
+
 typedef void (*nmr_work_fn)(int tid, int n_threads, void *ctx);
 
 typedef struct {
