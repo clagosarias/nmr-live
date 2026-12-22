@@ -1211,3 +1211,80 @@ def test_rans_v3_progressive_klt_tiers_prefix_truncation_and_validation():
         with pytest.raises(ValueError):
             decode_dct_blocks_rans(p16, 16, 2, 2, max_tier=bad_tier)
 
+
+def test_derive_rans_band_alphas_simd_edge_cases():
+    import math
+
+    from nmr_live.rans import derive_rans_band_alphas
+
+    band_of_nat = np.array(
+        [
+            0, 1, 2, 2, 3, 3, 3, 4,
+            1, 2, 2, 3, 3, 3, 4, 4,
+            2, 2, 3, 3, 3, 4, 4, 4,
+            2, 3, 3, 3, 4, 4, 4, 4,
+            3, 3, 3, 4, 4, 4, 4, 5,
+            3, 3, 4, 4, 4, 4, 5, 5,
+            3, 4, 4, 4, 4, 5, 5, 5,
+            4, 4, 4, 4, 5, 5, 5, 5,
+        ],
+        dtype=np.int32,
+    )
+
+    def _ref_derive(blocks: np.ndarray) -> np.ndarray:
+        c = blocks.shape[0]
+        flat = blocks.reshape(c, -1, 64)
+        out = np.empty((c, 6), dtype=np.float32)
+        if flat.shape[1] == 0:
+            out.fill(np.float32(64.0 / 255.0))
+            return out
+        for k in range(c):
+            ch = flat[k].astype(np.int64)
+            abs_ch = np.abs(ch)
+            nz_ch = ch != 0
+            for bd in range(6):
+                mask = band_of_nat == bd
+                nzcnt = int(nz_ch[:, mask].sum())
+                nzabs = int(abs_ch[:, mask].sum())
+                if nzcnt <= 0:
+                    aq = 64
+                else:
+                    mean_excess = (float(nzabs) / float(nzcnt)) - 1.0
+                    a = mean_excess / (1.0 + mean_excess)
+                    aq = int(math.floor(a * 255.0 + 0.5))
+                    aq = max(8, min(252, aq))
+                out[k, bd] = np.float32(float(aq) / 255.0)
+        return out
+
+    # 1. Empty blocks -> default alpha
+    empty = np.empty((3, 0, 64), dtype=np.int16)
+    assert np.array_equal(derive_rans_band_alphas(empty), _ref_derive(empty))
+
+    # 2. Unaligned int16 pointer (odd element offset, not 16/32-byte aligned)
+    rng = np.random.default_rng(777)
+    raw_buf = rng.integers(-32768, 32768, size=2 * 19 * 64 + 1, dtype=np.int16)
+    unaligned = raw_buf[1:].reshape(2, 19, 64)
+    assert unaligned.flags["C_CONTIGUOUS"]
+    assert unaligned.ctypes.data % 32 != 0
+    assert np.array_equal(derive_rans_band_alphas(unaligned), _ref_derive(unaligned))
+
+    # 3. Single-position INT16_MIN vs INT16_MAX across all 64 natural positions
+    for val in (-32768, 32767, -1, 1):
+        single_val = np.zeros((1, 64, 64), dtype=np.int16)
+        for pos in range(64):
+            single_val[0, pos, pos] = val
+        assert np.array_equal(derive_rans_band_alphas(single_val), _ref_derive(single_val))
+
+    # 4. Multi-chunk boundary (> 131071 blocks) with INT16_MIN to verify no uint32_t overflow
+    # Without chunking at 65535, 131072 * 32768 == 2^32 would wrap to 0 in uint32_t.
+    big = np.zeros((1, 131072, 64), dtype=np.int16)
+    big[0, :, 0] = -32768  # band 0: sum = 131072 * 32768 = 2^32
+    big[0, :, 1] = 1       # band 1: small magnitude
+    big[0, ::2, 63] = -32768  # band 5: half INT16_MIN, half 0
+    expected_big = np.array(
+        [[252.0 / 255.0, 8.0 / 255.0, 64.0 / 255.0, 64.0 / 255.0, 64.0 / 255.0, 252.0 / 255.0]],
+        dtype=np.float32,
+    )
+    assert np.array_equal(derive_rans_band_alphas(big), expected_big)
+
+
