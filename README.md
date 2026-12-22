@@ -64,7 +64,7 @@ git clone https://github.com/clagosarias/nmr-live.git
 cd nmr-live
 python3.11 -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[mlx,dev]"
 nmr-live setup --playback-only
 nmr-live play assets/demos
 ```
@@ -73,9 +73,10 @@ Open [local Studio](http://127.0.0.1:8765), choose **Cafe Conversation** and use
 
 ### Generate and steer your own clip
 
-Stop the player with Ctrl+C. Full setup downloads and quantizes several gigabytes of model weights. This example schedules a prompt change at block index 2 and blends it over three blocks.
+Stop the player with Ctrl+C. Full setup downloads and quantizes several gigabytes of model weights and requires the `[gen]` extra (`torch`, `transformers`). This example schedules a prompt change at block index 2 and blends it over three blocks.
 
 ```bash
+pip install -e ".[mlx,gen]"
 nmr-live setup
 nmr-live stream "aerial shot over a turquoise alpine lake at sunrise" \
   --steer "2:emerald aurora above the same lake at midnight" \
@@ -133,7 +134,7 @@ Two challenges stand in the way. Generation needs to keep pace with playback, an
 
 ## Verification
 
-Run the 207-test suite and compare CPU codec performance with the checked-in baseline.
+Run the 208-test suite and compare CPU codec performance with the checked-in baseline.
 
 ```bash
 pytest -q

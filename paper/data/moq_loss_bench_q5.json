@@ -16,8 +16,8 @@
         "mean_latency_ms": 122.8,
         "p95_latency_ms": 151.6,
         "max_stall_ms": 8.9,
-        "steer_p50_ms": 51.9,
-        "steer_p95_ms": 55.0
+        "steer_p50_ms": 10.0,
+        "steer_p95_ms": 12.4
       },
       "moq_progressive": {
         "stall_rate_pct": 0.0,
@@ -29,8 +29,8 @@
         "tier2_pct": 97.6,
         "psnr_db": 45.673,
         "ssim": 0.9836,
-        "steer_p50_ms": 10.1,
-        "steer_p95_ms": 12.0
+        "steer_p50_ms": 10.0,
+        "steer_p95_ms": 12.4
       }
     },
     "lte_urban": {
@@ -45,8 +45,8 @@
         "mean_latency_ms": 1064.8,
         "p95_latency_ms": 1782.2,
         "max_stall_ms": 1594.5,
-        "steer_p50_ms": 291.1,
-        "steer_p95_ms": 305.3
+        "steer_p50_ms": 22.6,
+        "steer_p95_ms": 31.6
       },
       "moq_progressive": {
         "stall_rate_pct": 13.49,
@@ -58,8 +58,8 @@
         "tier2_pct": 5.5,
         "psnr_db": 31.115,
         "ssim": 0.8263,
-        "steer_p50_ms": 22.7,
-        "steer_p95_ms": 46.9
+        "steer_p50_ms": 22.6,
+        "steer_p95_ms": 31.6
       }
     },
     "lte_congested": {
@@ -74,8 +74,8 @@
         "mean_latency_ms": 4139.0,
         "p95_latency_ms": 7150.9,
         "max_stall_ms": 7275.2,
-        "steer_p50_ms": 1132.1,
-        "steer_p95_ms": 1176.7
+        "steer_p50_ms": 40.3,
+        "steer_p95_ms": 58.1
       },
       "moq_progressive": {
         "stall_rate_pct": 85.87,
@@ -87,8 +87,8 @@
         "tier2_pct": 0.0,
         "psnr_db": 31.445,
         "ssim": 0.8311,
-        "steer_p50_ms": 40.9,
-        "steer_p95_ms": 70.5
+        "steer_p50_ms": 40.3,
+        "steer_p95_ms": 58.1
       }
     },
     "cellular_poor": {
@@ -103,8 +103,8 @@
         "mean_latency_ms": 14800.0,
         "p95_latency_ms": 25048.0,
         "max_stall_ms": 26082.5,
-        "steer_p50_ms": 3951.8,
-        "steer_p95_ms": 4293.1
+        "steer_p50_ms": 61.1,
+        "steer_p95_ms": 153.7
       },
       "moq_progressive": {
         "stall_rate_pct": 100.0,
@@ -116,8 +116,8 @@
         "tier2_pct": 0.0,
         "psnr_db": 31.445,
         "ssim": 0.8311,
-        "steer_p50_ms": 60.3,
-        "steer_p95_ms": 149.1
+        "steer_p50_ms": 61.1,
+        "steer_p95_ms": 144.6
       }
     }
   }

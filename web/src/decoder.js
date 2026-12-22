@@ -112,7 +112,7 @@ self.onmessage = async ({data}) => {
       await supervisor.setProfile(nextProfile);
     } else if (data.type === 'liveInit') {
       if (liveDecoder) {
-        liveDecoder.free();
+        liveDecoder.dispose();
         liveDecoder = null;
       }
       const wasm = await getWasm();
@@ -130,7 +130,7 @@ self.onmessage = async ({data}) => {
       }
       const chunkBytes = data.chunkBytes instanceof Uint8Array ? data.chunkBytes : new Uint8Array(data.chunkBytes);
       const maxTier = Number.isInteger(data.maxTier) ? data.maxTier : 2;
-      const z = liveDecoder.decodeChunk(chunkBytes, {maxTier});
+      const z = liveDecoder.decodeChunk(chunkBytes, maxTier);
       const idx = liveChunkIndex++;
       const {lat_h: h, lat_w: w, rgb_width: width, rgb_height: height, fps} = liveDecoder.header;
       const start = performance.now();
@@ -155,13 +155,13 @@ self.onmessage = async ({data}) => {
       );
     } else if (data.type === 'liveReset') {
       if (liveDecoder) {
-        liveDecoder.free();
+        liveDecoder.dispose();
         liveDecoder = null;
       }
       liveChunkIndex = 0;
     } else if (data.type === 'shutdown') {
       if (liveDecoder) {
-        liveDecoder.free();
+        liveDecoder.dispose();
         liveDecoder = null;
       }
       recyclePool.length = 0;

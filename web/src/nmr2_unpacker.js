@@ -209,8 +209,11 @@ export function createLiveDecoder(initBytes, wasm) {
     if (raw) { wasm._free(raw); raw = 0; }
   }
 
-  function decodeChunk(chunk, maxTier = 2) {
+  function decodeChunk(chunk, maxTierOrOpts = 2) {
     if (disposed) throw Error('Live NMR2 decoder already disposed');
+    const maxTier = typeof maxTierOrOpts === 'object' && maxTierOrOpts !== null
+      ? (Number.isInteger(maxTierOrOpts.maxTier) ? maxTierOrOpts.maxTier : 2)
+      : (Number.isInteger(maxTierOrOpts) ? maxTierOrOpts : 2);
     const length = chunk.byteLength;
     if (!length) throw Error('Empty live NMR2 chunk');
     if (length > rawCap) {
@@ -242,27 +245,67 @@ export function createLiveDecoder(initBytes, wasm) {
 }
 
 // Read exactly through the next indexed boundary before executing each step.
-// The manifest supplies the uncompressed length even under HTTP compression.
+// When `size` is omitted/null (e.g. direct `<nmr-video src="...">` fetches without a manifest),
+// the exact uncompressed container length is derived from the NMR2 header + chunk index.
+const MAX_UNKNOWN_STREAM_BYTES = 256 * 1024 * 1024;
+
 export async function readStream(source, size, wasm, validate, onChunk, shouldCancel) {
-  const bytes = new Uint8Array(size);
+  let targetSize = Number.isFinite(size) && size > 0 ? Math.trunc(size) : null;
+  let bytes = new Uint8Array(targetSize ?? 4096);
   const reader = source.getReader();
   let filled = 0, ms = 0, steps;
   async function fill(end) {
-    if (end > size) throw Error('Truncated NMR2 stream');
+    if (targetSize !== null && end > targetSize) throw Error('Truncated NMR2 stream');
+    if (end > MAX_UNKNOWN_STREAM_BYTES) throw Error('NMR2 stream exceeds maximum size');
     while (filled < end) {
       if (shouldCancel?.()) return false;
       const {value, done} = await reader.read();
       if (shouldCancel?.()) return false;
-      if (done || filled+value.length > size) throw Error('NMR2 stream length mismatch');
+      if (done) throw Error('NMR2 stream length mismatch');
+      const nextFilled = filled + value.length;
+      if (targetSize !== null) {
+        if (nextFilled > targetSize) throw Error('NMR2 stream length mismatch');
+      } else {
+        if (nextFilled > MAX_UNKNOWN_STREAM_BYTES) throw Error('NMR2 stream exceeds maximum size');
+        if (nextFilled > bytes.length) {
+          let nextCap = Math.max(bytes.length * 2, nextFilled);
+          if (nextCap > MAX_UNKNOWN_STREAM_BYTES) nextCap = MAX_UNKNOWN_STREAM_BYTES;
+          const grown = new Uint8Array(nextCap);
+          grown.set(bytes.subarray(0, filled), 0);
+          bytes = grown;
+        }
+      }
       bytes.set(value, filled);
-      filled += value.length;
+      filled = nextFilled;
     }
     return true;
   }
   try {
     if (!(await fill(30))) return null;
-    const {channels:c, n_chunks, promptSize, metaSize} = fixedHeader(bytes);
-    if (!(await fill(30 + promptSize + metaSize + 4*(c*(c+2) + n_chunks)))) return null;
+    const {channels:c, n_chunks, promptSize, metaSize} = fixedHeader(bytes.subarray(0, 30));
+    const headerEnd = 30 + promptSize + metaSize + 4*(c*(c+2) + n_chunks);
+    if (!(await fill(headerEnd))) return null;
+    if (targetSize === null) {
+      const idxStart = headerEnd - 4 * n_chunks;
+      const view = new DataView(bytes.buffer, bytes.byteOffset, headerEnd);
+      let payloadBytes = 0;
+      for (let i = 0; i < n_chunks; i++) {
+        const len = view.getUint32(idxStart + 4 * i, false);
+        if (!len) throw Error('Invalid NMR2 chunk');
+        payloadBytes += len;
+      }
+      const exactSize = headerEnd + payloadBytes;
+      if (!Number.isFinite(exactSize) || exactSize > MAX_UNKNOWN_STREAM_BYTES) {
+        throw Error('NMR2 stream exceeds maximum size');
+      }
+      if (filled > exactSize) throw Error('NMR2 stream length mismatch');
+      if (bytes.length !== exactSize) {
+        const exact = new Uint8Array(exactSize);
+        exact.set(bytes.subarray(0, filled), 0);
+        bytes = exact;
+      }
+      targetSize = exactSize;
+    }
     const header = parseNmrl(bytes);
     if (shouldCancel?.()) return null;
     validate(header);
