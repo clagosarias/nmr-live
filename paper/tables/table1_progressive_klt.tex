@@ -1,0 +1,22 @@
+\begin{table}[t]
+\centering
+\caption{NMR2.5 Progressive KLT Eigenchannel Tiers vs. Independent Quality Tiers (6-clip mean). Channel-Block Skip (\texttt{0x40}) adds a further -0.015\% BD-Rate on dense motion (-0.172\% on semi-static scenes).}
+\label{tab:progressive-klt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrrrl}
+\toprule
+Configuration & kbps & \% Full & PSNR (dB) & SSIM & Unpack (ms) & Notes \\
+\midrule
+Independent Q1 & 123.7 & 100.0\% & 33.16 & 0.8783 & 6.11 & Baseline \\
+Independent Q3 & 405.7 & 100.0\% & 39.54 & 0.9709 & 10.82 & Baseline \\
+Independent Q5 & 884.8 & 100.0\% & 48.58 & 0.9962 & 17.95 & Baseline \\
+\midrule
+Progressive Q3 · T0 (ch 0--5) & 207.3 & 50.9\% & 31.22 & 0.8214 & 6.36 & 0.00 dB drift \\
+Progressive Q3 · T0+1 (ch 0--10) & 326.7 & 80.2\% & 35.87 & 0.9291 & 8.98 & 0.00 dB drift \\
+Progressive Q3 · Full (ch 0--15) & 407.1 & 100.0\% & 39.54 & 0.9709 & 10.93 & +0.36\% ovh \\
+Progressive Q5 · T0 (ch 0--5) & 400.4 & 45.1\% & 31.45 & 0.8311 & 9.13 & 1.97$\times$ CPU \\
+Progressive Q5 · T0+1 (ch 0--10) & 669.4 & 75.5\% & 37.22 & 0.9468 & 13.96 & 0.00 dB drift \\
+Progressive Q5 · Full (ch 0--15) & 886.2 & 100.0\% & 48.58 & 0.9962 & 18.00 & +0.17\% ovh \\
+\bottomrule
+\end{tabular}}
+\end{table}

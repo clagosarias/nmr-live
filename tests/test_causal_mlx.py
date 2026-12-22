@@ -1249,3 +1249,196 @@ def test_slice_lighttae_tgrow_weight_helper():
     other = np.arange(512 * 4, dtype=np.float32).reshape(512, 4, 1, 1)
     assert _slice_lighttae_tgrow_weight("decoder.0.weight", other) is other
 
+
+def test_causal_wan_sparse_attention_window_radial_ring_wrap_and_compile():
+    mx = pytest.importorskip("mlx.core")
+    from nmr_live.causal_wan_mlx import (
+        LayerKVCache,
+        SparseAttnConfig,
+        _select_sparse_kv_from_cache,
+        normalize_sparse_attn,
+    )
+
+    # 1. Config normalization & layer gating
+    assert normalize_sparse_attn(None).mode == "none"
+    assert normalize_sparse_attn(False).mode == "none"
+    assert normalize_sparse_attn(True).mode == "radial"
+    assert normalize_sparse_attn("window").mode == "window"
+    assert normalize_sparse_attn("radial").mode == "radial"
+    with pytest.raises(ValueError):
+        normalize_sparse_attn("invalid_mode")
+    with pytest.raises(TypeError):
+        normalize_sparse_attn(123)  # type: ignore[arg-type]
+
+    cfg_rad = SparseAttnConfig(mode="radial", keep_dense_first_last=True)
+    assert cfg_rad.is_layer_sparse(0, 30) is False
+    assert cfg_rad.is_layer_sparse(1, 30) is True
+    assert cfg_rad.is_layer_sparse(28, 30) is True
+    assert cfg_rad.is_layer_sparse(29, 30) is False
+
+    # 2. Exact sink preservation & chronological ring-wrap selection in _select_sparse_kv_from_cache
+    grid_h, grid_w = 8, 8
+    l_frame = grid_h * grid_w
+    sink_f, max_f, blk_f = 3, 18, 3
+    cache = LayerKVCache.allocate(
+        bsz=1,
+        num_heads=2,
+        head_dim=8,
+        max_tokens=max_f * l_frame,
+        scratch_tokens=blk_f * l_frame,
+        sink_tokens=sink_f * l_frame,
+        dtype=mx.float32,
+    )
+    # Push 8 blocks (24 frames > max_f=18) so ring wraps twice; tag each frame by its global frame index
+    for blk in range(8):
+        frames_vals = []
+        for f_off in range(blk_f):
+            f_id = blk * blk_f + f_off
+            frames_vals.append(mx.full((1, 2, l_frame, 8), float(f_id), dtype=mx.float32))
+        blk_k = mx.concatenate(frames_vals, axis=2)
+        end_len = cache.valid_len + blk_f * l_frame
+        cache.buf_k[:, :, cache.valid_len:end_len, :] = blk_k
+        cache.buf_v[:, :, cache.valid_len:end_len, :] = blk_k
+        cache.commit(blk_f * l_frame)
+
+    assert cache.valid_len == max_f * l_frame
+    assert cache.ring_cursor > 0
+    cur_k = mx.full((1, 2, blk_f * l_frame, 8), 99.0, dtype=mx.float32)
+
+    # Windowed mode: keeps exact Block-0 sinks [0,1,2] + 6 newest frames [18..23] + cur [99]
+    win_cfg = SparseAttnConfig(mode="window", window_frames=6)
+    kw, vw = _select_sparse_kv_from_cache(
+        cache.buf_k,
+        cache.buf_v,
+        cur_k,
+        cur_k,
+        valid_len=cache.valid_len,
+        sink_tokens=cache.sink_tokens,
+        max_tokens=cache.max_tokens,
+        ring_cursor=cache.ring_cursor,
+        grid_h=grid_h,
+        grid_w=grid_w,
+        sparse_cfg=win_cfg,
+    )
+    mx.eval(kw, vw)
+    assert kw.shape == (1, 2, (sink_f + 6 + blk_f) * l_frame, 8)
+    frame_ids = [int(round(float(kw[0, 0, i * l_frame, 0]))) for i in range(sink_f + 6 + blk_f)]
+    assert frame_ids == [0, 1, 2, 18, 19, 20, 21, 22, 23, 99, 99, 99]
+
+    # Radial mode: sinks(3 @ 64) + far(6 @ 4) + mid(6 @ 16) + near(3 @ 64) + cur(3 @ 64)
+    rad_cfg = SparseAttnConfig(mode="radial", radial_local_frames=3, radial_mid_frames=6)
+    kr, vr = _select_sparse_kv_from_cache(
+        cache.buf_k,
+        cache.buf_v,
+        cur_k,
+        cur_k,
+        valid_len=cache.valid_len,
+        sink_tokens=cache.sink_tokens,
+        max_tokens=cache.max_tokens,
+        ring_cursor=cache.ring_cursor,
+        grid_h=grid_h,
+        grid_w=grid_w,
+        sparse_cfg=rad_cfg,
+    )
+    mx.eval(kr, vr)
+    expected_rad_toks = sink_f * 64 + 6 * 4 + 6 * 16 + 3 * 64 + blk_f * 64
+    assert kr.shape == (1, 2, expected_rad_toks, 8)
+    # First 3 frames remain exact Block-0 sinks [0, 1, 2]
+    assert [int(round(float(kr[0, 0, i * l_frame, 0]))) for i in range(3)] == [0, 1, 2]
+    # Last 3 frames remain exact current block [99, 99, 99]
+    assert int(round(float(kr[0, 0, -1, 0]))) == 99
+
+    # 3. End-to-end 4-layer CausalWanMlxModel parity (eager vs compiled, dense vs window vs radial)
+    cfg = CausalWanConfig(
+        dim=48,
+        ffn_dim=96,
+        freq_dim=16,
+        in_dim=16,
+        out_dim=16,
+        num_heads=2,
+        head_dim=24,
+        num_layers=4,
+        text_dim=32,
+        text_len=4,
+        patch_size=(1, 2, 2),
+        num_frame_per_block=3,
+    )
+    rng = np.random.default_rng(202631)
+
+    def _w(shape):
+        return mx.array(rng.normal(0.0, 0.05, size=shape).astype(np.float32))
+
+    weights: dict[str, mx.array] = {
+        "patch_embedding.weight": _w((cfg.dim, cfg.in_dim * 4)).astype(mx.float16),
+        "patch_embedding.bias": _w((cfg.dim,)),
+        "text_embedding.0.weight": _w((cfg.dim, cfg.text_dim)),
+        "text_embedding.0.bias": _w((cfg.dim,)),
+        "text_embedding.2.weight": _w((cfg.dim, cfg.dim)),
+        "text_embedding.2.bias": _w((cfg.dim,)),
+        "time_embedding.0.weight": _w((cfg.dim, cfg.freq_dim)),
+        "time_embedding.0.bias": _w((cfg.dim,)),
+        "time_embedding.2.weight": _w((cfg.dim, cfg.dim)),
+        "time_embedding.2.bias": _w((cfg.dim,)),
+        "time_projection.1.weight": _w((6 * cfg.dim, cfg.dim)),
+        "time_projection.1.bias": _w((6 * cfg.dim,)),
+        "head.modulation": _w((1, 2, cfg.dim)),
+        "head.head.weight": _w((cfg.out_dim * 4, cfg.dim)),
+        "head.head.bias": _w((cfg.out_dim * 4,)),
+    }
+    for i in range(cfg.num_layers):
+        pfx = f"blocks.{i}"
+        weights[f"{pfx}.modulation"] = _w((1, 6, cfg.dim))
+        weights[f"{pfx}.norm3.weight"] = mx.ones((cfg.dim,), dtype=mx.float32)
+        weights[f"{pfx}.norm3.bias"] = mx.zeros((cfg.dim,), dtype=mx.float32)
+        for mod_name in ("self_attn", "cross_attn"):
+            for proj in ("q", "k", "v", "o"):
+                weights[f"{pfx}.{mod_name}.{proj}.weight"] = _w((cfg.dim, cfg.dim)).astype(mx.float16)
+                weights[f"{pfx}.{mod_name}.{proj}.bias"] = _w((cfg.dim,))
+            weights[f"{pfx}.{mod_name}.norm_q.weight"] = mx.ones((cfg.dim,), dtype=mx.float32)
+            weights[f"{pfx}.{mod_name}.norm_k.weight"] = mx.ones((cfg.dim,), dtype=mx.float32)
+        weights[f"{pfx}.ffn.0.weight"] = _w((cfg.ffn_dim, cfg.dim)).astype(mx.float16)
+        weights[f"{pfx}.ffn.0.bias"] = _w((cfg.ffn_dim,))
+        weights[f"{pfx}.ffn.2.weight"] = _w((cfg.dim, cfg.ffn_dim)).astype(mx.float16)
+        weights[f"{pfx}.ffn.2.bias"] = _w((cfg.dim,))
+
+    eager_m = CausalWanMlxModel(weights=weights, config=cfg, compile_model=False)
+    comp_m = CausalWanMlxModel(weights=weights, config=cfg, compile_model=True)
+    ckv = eager_m.encode_cross_kv(rng.normal(0.0, 0.4, size=(1, cfg.text_len, cfg.text_dim)).astype(np.float32))
+    blocks_in = [
+        mx.array(rng.normal(0.0, 0.5, size=(1, 16, 3, 16, 16)).astype(np.float32))
+        for _ in range(5)
+    ]
+
+    for mode in ("window", "radial"):
+        kv_e = None
+        kv_c = None
+        for b_idx, x_in in enumerate(blocks_in):
+            out_e, kv_e = eager_m.forward_block(
+                x_in,
+                500.0,
+                cross_kv_cache=ckv,
+                kv_cache=kv_e,
+                start_frame=b_idx * 3,
+                is_cache_update=True,
+                sink_frames=3,
+                max_kv_frames=12,
+                sparse_attn=mode,
+            )
+            out_c, kv_c = comp_m.forward_block(
+                x_in,
+                500.0,
+                cross_kv_cache=ckv,
+                kv_cache=kv_c,
+                start_frame=b_idx * 3,
+                is_cache_update=True,
+                sink_frames=3,
+                max_kv_frames=12,
+                sparse_attn=mode,
+            )
+            mx.eval(out_e, out_c)
+            assert np.all(np.isfinite(np.array(out_e)))
+            assert np.allclose(np.array(out_e), np.array(out_c), atol=1e-3, rtol=1e-3), (
+                f"Compiled vs eager mismatch for sparse_attn={mode} at block {b_idx}"
+            )
+
+

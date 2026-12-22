@@ -11,6 +11,9 @@
 
 #define NMR2_FLAG_QUARTERPEL_MV 0x04u
 #define NMR2_FLAG_OBMC 0x10u
+#define NMR2_FLAG_PROGRESSIVE_KLT 0x20u
+#define NMR2_FLAG_CHANNEL_SKIP 0x40u
+#define NMR2_FLAGS_SUPPORTED_MASK 0x7Fu
 
 #define NMR2_TAG_I 0x00u
 #define NMR2_TAG_P 0x01u
@@ -30,6 +33,7 @@
 #define NMR2_P_V2_FLAG_SUPPORTED_MASK 0x0Fu
 
 #define NMR2_RANS_V3_TAG 0x03u
+#define NMR2_RANS_V3_PROG_TAG 0x04u
 
 static const double NMR2_QUALITY_STEPS[6] = {
     0.0,
@@ -312,7 +316,7 @@ NMR_API nmr_decoder_t *nmr_decoder_init(const uint8_t *buf, int32_t len) {
     const int32_t flags = (int32_t)buf[6];
     const int32_t channels = (int32_t)buf[7];
     if (version != NMR_VERSION_V2 || quality < 1 || quality > 5 ||
-        flags > 31 || channels <= 0 || channels > 32) {
+        ((uint32_t)flags & ~NMR2_FLAGS_SUPPORTED_MASK) != 0u || channels <= 0 || channels > 32) {
         return NULL;
     }
 
@@ -416,7 +420,7 @@ NMR_API nmr_decoder_t *nmr_decoder_init_live(const uint8_t *buf, int32_t len) {
     const int32_t channels = (int32_t)buf[2];
     const int32_t flags = (int32_t)buf[3];
     if (version != NMR_VERSION_V2 || quality < 1 || quality > 5 ||
-        flags > 31 || channels <= 0 || channels > 32) {
+        ((uint32_t)flags & ~NMR2_FLAGS_SUPPORTED_MASK) != 0u || channels <= 0 || channels > 32) {
         return NULL;
     }
 
@@ -537,14 +541,18 @@ static int32_t nmr_resolve_p_v2_step_mult(uint8_t tag, uint8_t p_flags, double *
     return -1;
 }
 
-NMR_API int32_t nmr_decoder_decode_chunk(
+NMR_API int32_t nmr_decoder_decode_chunk_tier(
     nmr_decoder_t *dec,
     const uint8_t *chunk,
     int32_t chunk_len,
     int32_t unproject,
+    int32_t max_tier,
     float *out_chw
 ) {
     if (!dec || !chunk || chunk_len < 1) {
+        return -1;
+    }
+    if (max_tier < 0 || max_tier >= V3_PROG_NUM_TIERS) {
         return -1;
     }
     if (unproject != 0 && !out_chw) {
@@ -754,9 +762,13 @@ NMR_API int32_t nmr_decoder_decode_chunk(
         return -1;
     }
 
-    if (rans_len > 0 && rans_coeff[0] == NMR2_RANS_V3_TAG) {
-        if (rans_decode_blocks_2d_with_alphas(
-                rans_coeff, rans_len, ch, bh, bw, dec->q_blocks, dec->alphas) != 0) {
+    int32_t decoded_ch = ch;
+    if (rans_len > 0 && (rans_coeff[0] == NMR2_RANS_V3_TAG ||
+                         rans_coeff[0] == NMR2_RANS_V3_PROG_TAG ||
+                         rans_coeff[0] == 0u)) {
+        if (rans_decode_blocks_2d_with_alphas_tier(
+                rans_coeff, rans_len, ch, bh, bw, max_tier,
+                dec->q_blocks, dec->alphas, &decoded_ch) != 0) {
             return -1;
         }
     } else {
@@ -768,25 +780,39 @@ NMR_API int32_t nmr_decoder_decode_chunk(
         }
     }
 
-    if (nmr_dequantize_v2_blocks(
-            dec->q_blocks, ch, bh, bw, step_t, dec->alphas, is_i_chunk, dec->rec_blocks) != 0) {
-        return -1;
+    if (decoded_ch > 0) {
+        if (nmr_dequantize_v2_blocks(
+                dec->q_blocks, decoded_ch, bh, bw, step_t, dec->alphas, is_i_chunk, dec->rec_blocks) != 0) {
+            return -1;
+        }
     }
 
+    const size_t n_sp = dec->n_spatial;
+    const size_t dec_elems = (size_t)decoded_ch * n_sp;
+    const size_t rem_elems = dec->n_elems - dec_elems;
     if (is_i_chunk) {
-        if (nmr_idct8_2d_cpu(dec->rec_blocks, ch, bh, bw, lat_h, lat_w, dec->z_hat_prev) != 0) {
-            return -1;
+        if (decoded_ch > 0) {
+            if (nmr_idct8_2d_cpu(dec->rec_blocks, decoded_ch, bh, bw, lat_h, lat_w, dec->z_hat_prev) != 0) {
+                return -1;
+            }
+        }
+        if (rem_elems > 0u) {
+            memset(dec->z_hat_prev + dec_elems, 0, rem_elems * sizeof(float));
         }
     } else {
-        if (nmr_idct8_2d_cpu(dec->rec_blocks, ch, bh, bw, lat_h, lat_w, dec->idct_buf) != 0) {
-            return -1;
+        if (decoded_ch > 0) {
+            if (nmr_idct8_2d_cpu(dec->rec_blocks, decoded_ch, bh, bw, lat_h, lat_w, dec->idct_buf) != 0) {
+                return -1;
+            }
+            const float *pred = dec->pred_buf;
+            const float *resid = dec->idct_buf;
+            float *dst = dec->z_hat_prev;
+            for (size_t i = 0; i < dec_elems; ++i) {
+                dst[i] = pred[i] + resid[i];
+            }
         }
-        const float *pred = dec->pred_buf;
-        const float *resid = dec->idct_buf;
-        float *dst = dec->z_hat_prev;
-        const size_t n_el = dec->n_elems;
-        for (size_t i = 0; i < n_el; ++i) {
-            dst[i] = pred[i] + resid[i];
+        if (rem_elems > 0u) {
+            memcpy(dec->z_hat_prev + dec_elems, dec->pred_buf + dec_elems, rem_elems * sizeof(float));
         }
     }
 
@@ -806,6 +832,18 @@ NMR_API int32_t nmr_decoder_decode_chunk(
     }
 
     return 0;
+}
+
+NMR_API int32_t nmr_decoder_decode_chunk(
+    nmr_decoder_t *dec,
+    const uint8_t *chunk,
+    int32_t chunk_len,
+    int32_t unproject,
+    float *out_chw
+) {
+    return nmr_decoder_decode_chunk_tier(
+        dec, chunk, chunk_len, unproject, V3_PROG_NUM_TIERS - 1, out_chw
+    );
 }
 
 /* =========================================================================

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>NMR Live — &lt;nmr-video&gt; Embed Demo</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 32px 20px;
+      background: #090d16;
+      color: #e2e8f0;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+    }
+    main { max-width: 860px; margin: 0 auto; display: grid; gap: 20px; }
+    h1 { margin: 0; font-size: 22px; }
+    p { margin: 0; color: #94a3b8; font-size: 14px; line-height: 1.5; }
+    nmr-video { width: 100%; aspect-ratio: 832 / 480; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45); }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    input, button {
+      background: #111827;
+      border: 1px solid #334155;
+      color: #f8fafc;
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 13px;
+    }
+    input { flex: 1; min-width: 240px; }
+    button { cursor: pointer; font-weight: 600; background: #0284c7; border-color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>&lt;nmr-video&gt; — 5-Line Generative Latent Video Embed</h1>
+    <p>Static <code>.nmrl</code> clips decode locally in WebAssembly SIMD128 + WebGPU INT8 with zero server pixels, or connect directly to <code>nmr-live serve-remote</code> for live steerable MoQ/HTTP streaming.</p>
+
+    <nmr-video
+      id="player"
+      src="./demos/alpine_lake.nmrl"
+      poster="./demos/alpine_lake.jpg"
+      slowmo="1"
+      interp="mc-slerp"
+      contrast="1.0"
+      warmth="0.0"
+      autoplay
+      loop
+      controls>
+    </nmr-video>
+
+    <div class="row">
+      <input id="liveUrl" type="url" placeholder="http://127.0.0.1:8766 (nmr-live serve-remote)" />
+      <button id="connectBtn" type="button">Connect Live</button>
+      <input id="steerPrompt" type="text" placeholder="Steer prompt (e.g. emerald aurora at midnight)" />
+      <button id="steerBtn" type="button">Steer</button>
+    </div>
+  </main>
+
+  <script type="module">
+    import './src/index.js';
+
+    const el = document.getElementById('player');
+    document.getElementById('connectBtn').addEventListener('click', () => {
+      const url = document.getElementById('liveUrl').value.trim();
+      if (url) el.setAttribute('live-url', url);
+    });
+    document.getElementById('steerBtn').addEventListener('click', async () => {
+      const prompt = document.getElementById('steerPrompt').value.trim();
+      if (prompt) await el.steer(prompt);
+    });
+  </script>
+</body>
+</html>

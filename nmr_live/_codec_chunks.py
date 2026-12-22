@@ -11,7 +11,11 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 import numpy as np
-import zstandard as zstd
+
+try:
+    import zstandard as zstd
+except ImportError:
+    zstd = None  # type: ignore[assignment]
 
 from nmr_live._codec_motion_klt import (
     _deadzone_quantize,
@@ -81,6 +85,7 @@ from nmr_live.mc_mlx import (
     mc_reconstruct_mlx,
 )
 from nmr_live.rans import (
+    RANS_V3_PROG_TAG,
     RANS_V3_TAG,
     ChunkMotionField,
     NmrV2Decoder,
@@ -119,6 +124,8 @@ def _pack_nmrl_v1(
     z_norm = (arr[0] - means[:, None, None, None]) / stds[:, None, None, None]
 
     q_step, dz_ratio = QUALITY_TIERS[quality]
+    if zstd is None:
+        raise ImportError("Legacy NMR1 v1 packing requires optional 'zstandard' (`pip install nmr-live[v1]`)")
     comp = zstd.ZstdCompressor(level=zstd_level)
     chunk_blobs: list[bytes] = []
     z_hat_prev: np.ndarray | None = None
@@ -163,6 +170,8 @@ def _encode_v2_p_chunk(
     *,
     step_mult: float = 1.0,
     chunk_tag: int = _V2_TAG_P_V2,
+    channel_skip: bool = True,
+    progressive: bool = False,
 ) -> tuple[bytes, np.ndarray, float]:
     """Encode a motion-compensated NMR2 compact P-chunk (0x03 or 0x05 key-P) and return ``(blob, z_hat_cur, res_energy)``."""
     qp_flag = _p_v2_qp_flag(chunk_tag, step_mult)
@@ -207,8 +216,11 @@ def _encode_v2_p_chunk(
         step_t,
         is_i_chunk=False,
         lam=lam_rdoq,
+        channel_skip=channel_skip,
     )
-    rans_coeff = encode_dct_blocks_rans(q, version=3, dc_dpcm=True)
+    rans_coeff = encode_dct_blocks_rans(
+        q, version=3, dc_dpcm=True, channel_skip=channel_skip, progressive=progressive
+    )
     alphas = derive_rans_band_alphas(q)
     rec_blks = _dequantize_v2_blocks(q, step_t, alphas, is_i_chunk=False)
     z_hat_cur = pred + idct8_mlx(rec_blks, hw)
@@ -241,12 +253,16 @@ def _encode_v2_chunk(
     is_i: bool,
     same_qp_i: bool = False,
     fine_midstream_i: bool = False,
+    channel_skip: bool = True,
+    progressive: bool = False,
 ) -> tuple[bytes, np.ndarray]:
     """Encode a single KLT-domain NMR2 chunk (0x00 I, 0x02 same-QP I, 0x04 fine midstream I, or 0x03 P)."""
     use_intra = is_i or same_qp_i or fine_midstream_i
     if not use_intra:
         assert z_hat_prev is not None
-        p_blob, z_hat_cur, _ = _encode_v2_p_chunk(cur_klt, z_hat_prev, base_step)
+        p_blob, z_hat_cur, _ = _encode_v2_p_chunk(
+            cur_klt, z_hat_prev, base_step, channel_skip=channel_skip, progressive=progressive
+        )
         return p_blob, z_hat_cur
 
     if fine_midstream_i:
@@ -267,7 +283,7 @@ def _encode_v2_chunk(
         is_i_chunk=True,
         lam=_V2_RDOQ_LAM * step_t * step_t,
     )
-    rans_coeff = encode_dct_blocks_rans(q, version=3, dc_dpcm=False)
+    rans_coeff = encode_dct_blocks_rans(q, version=3, dc_dpcm=False, progressive=progressive)
     alphas = derive_rans_band_alphas(q)
     rec_blks = _dequantize_v2_blocks(q, step_t, alphas, is_i_chunk=True)
     z_hat_cur = idct8_mlx(rec_blks, hw)
@@ -279,9 +295,13 @@ def _encode_v2_klt_refresh_chunk(
     means: np.ndarray,
     klt_u: np.ndarray,
     base_step: float,
+    *,
+    progressive: bool = False,
 ) -> tuple[bytes, np.ndarray]:
     """Encode a self-contained KLT-refresh intra chunk (0x06) embedding ``means`` and ``klt_u``."""
-    i_blob, z_hat_cur = _encode_v2_chunk(cur_klt, None, base_step, is_i=True, same_qp_i=True)
+    i_blob, z_hat_cur = _encode_v2_chunk(
+        cur_klt, None, base_step, is_i=True, same_qp_i=True, progressive=progressive
+    )
     header = bytes([_V2_TAG_KLT_REFRESH_I]) + means.astype("<f4").tobytes() + klt_u.astype("<f4").tobytes()
     return header + i_blob[1:], z_hat_cur
 
@@ -295,10 +315,12 @@ def _encode_v2_chunk_adaptive(
     is_key_p: bool = False,
     step_mult: float | None = None,
     energy_ratio_thresh: float = _V2_MIDSTREAM_INTRA_ENERGY_RATIO,
+    channel_skip: bool = True,
+    progressive: bool = False,
 ) -> tuple[bytes, np.ndarray]:
     """Encode chunk 0 as 0x02 (base_step), periodic refresh chunks as 0x05, non-key-P cuts as 0x02 (1.0x base_step), and key-P-interval cuts as 0x04 (0.75x base_step); decoder retains 0x00 for legacy streams."""
     if is_first:
-        return _encode_v2_chunk(cur_klt, None, base_step, is_i=True, same_qp_i=True)
+        return _encode_v2_chunk(cur_klt, None, base_step, is_i=True, same_qp_i=True, progressive=progressive)
 
     assert z_hat_prev is not None
     if step_mult is None:
@@ -310,6 +332,8 @@ def _encode_v2_chunk_adaptive(
         base_step,
         step_mult=step_mult,
         chunk_tag=p_tag,
+        channel_skip=channel_skip,
+        progressive=progressive,
     )
     cur_energy = sum_sq_f32_c(cur_klt)
     if cur_energy > 0.0 and res_energy > energy_ratio_thresh * cur_energy:
@@ -320,6 +344,7 @@ def _encode_v2_chunk_adaptive(
             is_i=True,
             same_qp_i=not is_key_p,
             fine_midstream_i=is_key_p,
+            progressive=progressive,
         )
         if len(i_blob) < len(p_blob):
             return i_blob, z_hat_i
@@ -336,6 +361,7 @@ def _decode_v2_chunk(
     *,
     subpel_scale: int = 4,
     obmc: bool = True,
+    max_tier: int = 2,
 ) -> np.ndarray:
     """Decode one NMR2 chunk blob into the KLT-domain reconstruction ``z_hat_cur``."""
     if not chunk_bytes:
@@ -415,8 +441,8 @@ def _decode_v2_chunk(
     else:
         raise ValueError(f"Unknown NMR2 chunk tag: {tag}")
 
-    q = decode_dct_blocks_rans(rans_coeff, channels, bh, bw)
-    if rans_coeff and rans_coeff[0] == RANS_V3_TAG:
+    q = decode_dct_blocks_rans(rans_coeff, channels, bh, bw, max_tier=max_tier)
+    if rans_coeff and rans_coeff[0] in (RANS_V3_TAG, RANS_V3_PROG_TAG, 0):
         alphas = derive_rans_band_alphas(q)
     else:
         alphas = extract_rans_band_alphas(rans_coeff, channels)
@@ -442,6 +468,8 @@ def _pack_nmrl_v2(
     quality: int,
     prompt: str,
     metadata: dict[str, Any] | None,
+    channel_skip: bool = True,
+    progressive: bool = False,
 ) -> bytes:
     _, channels, n_chunks, lat_h, lat_w = arr.shape
     rgb_w, rgb_h = int(rgb_size[0]), int(rgb_size[1])
@@ -471,6 +499,8 @@ def _pack_nmrl_v2(
             is_first=is_first,
             is_key_p=is_key_p,
             step_mult=step_mult,
+            channel_skip=channel_skip,
+            progressive=progressive,
         )
         z_hat_prev = z_hat_cur
         chunk_blobs.append(blob)
@@ -495,6 +525,7 @@ def _pack_nmrl_v2(
         ch_w=ch_w,
         klt_u=klt_u,
         chunk_blobs=chunk_blobs,
+        progressive=progressive,
     )
 
 
@@ -510,6 +541,8 @@ def pack_nmrl(
     metadata: dict[str, Any] | None = None,
     zstd_level: int = 6,
     version: int = NMR_VERSION_V2,
+    channel_skip: bool = True,
+    progressive: bool = False,
 ) -> bytes:
     """Pack Wan2.1 latents ``[1, C, T, H, W]`` or ``[C, T, H, W]`` into seekable NMR1/NMR2 bytes."""
     if quality not in QUALITY_TIERS:
@@ -521,6 +554,8 @@ def pack_nmrl(
         raise ValueError(f"Expected [1, C, T, H, W] latents, got {arr.shape}")
 
     if version == NMR_VERSION:
+        if progressive:
+            raise ValueError("progressive=True requires version=2")
         return _pack_nmrl_v1(
             arr,
             rgb_size=rgb_size,
@@ -542,6 +577,8 @@ def pack_nmrl(
             quality=quality,
             prompt=prompt,
             metadata=metadata,
+            channel_skip=channel_skip,
+            progressive=progressive,
         )
     raise ValueError(f"Unsupported NMR version: {version}")
 
@@ -725,10 +762,11 @@ class _V2ChunkDecodeState:
         *,
         unproject: bool = True,
         capture_motion: bool = False,
+        max_tier: int = 2,
     ) -> np.ndarray | None:
         decode_v2_chunk = _resolve_decode_v2_chunk()
         if self._c_dec is not None and not _use_mlx() and decode_v2_chunk is _decode_v2_chunk:
-            out = self._c_dec.decode_chunk(chunk_bytes, unproject=unproject)
+            out = self._c_dec.decode_chunk(chunk_bytes, unproject=unproject, max_tier=max_tier)
             self._c_dirty = True
             self._motion_from_c = True
             self._last_motion = None
@@ -741,6 +779,12 @@ class _V2ChunkDecodeState:
                     self._z_hat_prev, self._means, self._klt_u, new_means, new_klt_u, self.scales
                 )
             self.set_klt_basis(new_means, new_klt_u)
+        decode_kwargs: dict[str, Any] = {
+            "subpel_scale": self.subpel_scale,
+            "obmc": self.obmc,
+        }
+        if decode_v2_chunk is _decode_v2_chunk or max_tier != 2:
+            decode_kwargs["max_tier"] = max_tier
         z_hat_cur = decode_v2_chunk(
             chunk_bytes,
             self._z_hat_prev,
@@ -748,8 +792,7 @@ class _V2ChunkDecodeState:
             self.lat_h,
             self.lat_w,
             self.base_step,
-            subpel_scale=self.subpel_scale,
-            obmc=self.obmc,
+            **decode_kwargs,
         )
         self._z_hat_prev = z_hat_cur
         self._c_dirty = False
@@ -769,6 +812,8 @@ def _iter_v1_chunks(
 ) -> Iterator[tuple[int, np.ndarray]]:
     """Decode NMR1 chunks ``0..limit-1``, yielding denormalized ``[1, C, H, W]`` chunks for ``t >= start_chunk``."""
     q_step, dz_ratio = QUALITY_TIERS[hdr.quality]
+    if zstd is None:
+        raise ImportError("Legacy NMR1 v1 decoding requires optional 'zstandard' (`pip install nmr-live[v1]`)")
     decomp = zstd.ZstdDecompressor()
     chunk_shape = (hdr.channels, hdr.lat_h, hdr.lat_w)
     z_hat_prev: np.ndarray | None = None
@@ -788,6 +833,7 @@ def _iter_nmrl_chunks_from_stream(
     hdr: NmrlHeader,
     *,
     max_chunks: int | None = None,
+    max_tier: int = 2,
 ) -> Iterator[tuple[int, np.ndarray]]:
     """Lazily read and decode leading NMR1/NMR2 chunks `0..limit-1` from an open file."""
     limit = hdr.n_chunks if max_chunks is None else min(hdr.n_chunks, max(0, int(max_chunks)))
@@ -810,7 +856,7 @@ def _iter_nmrl_chunks_from_stream(
 
     state = _V2ChunkDecodeState.from_header(hdr)
     for t in range(limit):
-        denorm = state.decode_chunk(_read_chunk(t))
+        denorm = state.decode_chunk(_read_chunk(t), max_tier=max_tier)
         assert denorm is not None
         yield t, denorm[None]
 
@@ -820,11 +866,12 @@ def open_nmrl_chunks_from_file(
     path: Path | str,
     *,
     max_chunks: int | None = None,
+    max_tier: int = 2,
 ) -> Iterator[tuple[NmrlHeader, Iterator[tuple[int, np.ndarray]]]]:
     """Open an `.nmrl` file, parse its header, and yield `(header, lazy_chunk_iter)` without reading unused chunks."""
     with Path(path).open("rb") as f:
         hdr = _read_nmrl_header_from_stream(f)
-        chunk_iter = _iter_nmrl_chunks_from_stream(f, hdr, max_chunks=max_chunks)
+        chunk_iter = _iter_nmrl_chunks_from_stream(f, hdr, max_chunks=max_chunks, max_tier=max_tier)
         try:
             yield hdr, chunk_iter
         finally:
@@ -835,9 +882,10 @@ def iter_nmrl_chunks_from_file(
     path: Path | str,
     *,
     max_chunks: int | None = None,
+    max_tier: int = 2,
 ) -> Iterator[tuple[int, np.ndarray]]:
     """Lazily read and decode leading NMR1/NMR2 chunks directly from disk without reading the rest of the file."""
-    with open_nmrl_chunks_from_file(path, max_chunks=max_chunks) as (_, chunk_iter):
+    with open_nmrl_chunks_from_file(path, max_chunks=max_chunks, max_tier=max_tier) as (_, chunk_iter):
         yield from chunk_iter
 
 
@@ -845,6 +893,7 @@ def iter_nmrl_chunks_with_motion(
     data: bytes,
     *,
     start_chunk: int = 0,
+    max_tier: int = 2,
 ) -> Iterator[tuple[int, np.ndarray, ChunkMotionField | None]]:
     """Stream `(chunk_idx, z_chunk, motion_field)` sequentially from NMR1/NMR2 bytes."""
     hdr = unpack_nmrl_header(data)
@@ -894,12 +943,17 @@ def iter_nmrl_chunks_with_motion(
         off = hdr.chunk_offsets[t]
         ln = hdr.chunk_lengths[t]
         want = t >= start_chunk
-        denorm = state.decode_chunk(data[off : off + ln], unproject=want, capture_motion=want)
+        denorm = state.decode_chunk(data[off : off + ln], unproject=want, capture_motion=want, max_tier=max_tier)
         if denorm is not None:
             yield t, denorm[None], state.last_motion_field()
 
 
-def iter_nmrl_chunks(data: bytes, *, start_chunk: int = 0) -> Iterator[tuple[int, np.ndarray]]:
+def iter_nmrl_chunks(
+    data: bytes,
+    *,
+    start_chunk: int = 0,
+    max_tier: int = 2,
+) -> Iterator[tuple[int, np.ndarray]]:
     """Stream denormalized latent chunks ``[1, C, H, W]`` sequentially from NMR1/NMR2 bytes."""
     hdr = unpack_nmrl_header(data)
     if hdr.version == NMR_VERSION:
@@ -946,28 +1000,30 @@ def iter_nmrl_chunks(data: bytes, *, start_chunk: int = 0) -> Iterator[tuple[int
     for t in range(decode_start, hdr.n_chunks):
         off = hdr.chunk_offsets[t]
         ln = hdr.chunk_lengths[t]
-        denorm = state.decode_chunk(data[off : off + ln], unproject=(t >= start_chunk))
+        denorm = state.decode_chunk(data[off : off + ln], unproject=(t >= start_chunk), max_tier=max_tier)
         if denorm is not None:
             yield t, denorm[None]
 
 
 def unpack_nmrl_with_motion(
     data: bytes,
+    *,
+    max_tier: int = 2,
 ) -> tuple[np.ndarray, NmrlHeader, dict[str, int], list[ChunkMotionField | None]]:
     """Decode full latent tensor ``[1, C, T, H, W]``, header, wire audit, and per-chunk decoded MVs."""
     hdr = unpack_nmrl_header(data)
     out = np.empty((1, hdr.channels, hdr.n_chunks, hdr.lat_h, hdr.lat_w), dtype=np.float32)
     motions: list[ChunkMotionField | None] = [None] * hdr.n_chunks
-    for t, z_chunk, motion in iter_nmrl_chunks_with_motion(data):
+    for t, z_chunk, motion in iter_nmrl_chunks_with_motion(data, max_tier=max_tier):
         out[0, :, t, :, :] = z_chunk[0]
         motions[t] = motion
     return out, hdr, audit_nmrl(data), motions
 
 
-def unpack_nmrl(data: bytes) -> tuple[np.ndarray, NmrlHeader, dict[str, int]]:
+def unpack_nmrl(data: bytes, *, max_tier: int = 2) -> tuple[np.ndarray, NmrlHeader, dict[str, int]]:
     """Decode full latent tensor ``[1, C, T, H, W]``, header, and wire-byte audit."""
     hdr = unpack_nmrl_header(data)
     out = np.empty((1, hdr.channels, hdr.n_chunks, hdr.lat_h, hdr.lat_w), dtype=np.float32)
-    for t, z_chunk in iter_nmrl_chunks(data):
+    for t, z_chunk in iter_nmrl_chunks(data, max_tier=max_tier):
         out[0, :, t, :, :] = z_chunk[0]
     return out, hdr, audit_nmrl(data)

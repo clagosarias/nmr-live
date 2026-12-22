@@ -25,7 +25,7 @@ INT8_MODEL = WEB_DIR / 'build' / 'lighttae_v2_int8.bin'
 _DOWNLOAD_TIMEOUT_S = 60
 
 # Declarative asset manifest (P5): single source of truth replacing imperative shell copy lists.
-SITE_ROOT_FILES = ('index.html', 'styles.css', 'NOTICE.txt')
+SITE_ROOT_FILES = ('index.html', 'embed.html', 'styles.css', 'NOTICE.txt')
 SITE_BUILD_FILES = ('nmr_wasm.js', 'nmr_wasm.wasm', 'lighttae_v2_fp16.onnx', 'lighttae_v2_int8.bin')
 ORT_DIST_FILES = (
     'ort.webgpu.min.mjs',

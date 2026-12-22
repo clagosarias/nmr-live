@@ -1,0 +1,124 @@
+{
+  "n_clips": 6,
+  "quality": 5,
+  "seeds": 3,
+  "full_lossless_psnr_db": 48.575,
+  "profiles": {
+    "wifi_good": {
+      "profile": {
+        "bw_kbps": 2000.0,
+        "rtt_ms": 20.0,
+        "loss_pct": 0.2,
+        "mean_burst_pkts": 1.2
+      },
+      "http_tcp": {
+        "stall_rate_pct": 0.65,
+        "mean_latency_ms": 122.8,
+        "p95_latency_ms": 151.6,
+        "max_stall_ms": 8.9,
+        "steer_p50_ms": 51.9,
+        "steer_p95_ms": 55.0
+      },
+      "moq_progressive": {
+        "stall_rate_pct": 0.0,
+        "mean_latency_ms": 119.4,
+        "p95_latency_ms": 141.2,
+        "max_stall_ms": 0.0,
+        "tier0_pct": 1.5,
+        "tier1_pct": 1.0,
+        "tier2_pct": 97.6,
+        "psnr_db": 45.673,
+        "ssim": 0.9836,
+        "steer_p50_ms": 10.1,
+        "steer_p95_ms": 12.0
+      }
+    },
+    "lte_urban": {
+      "profile": {
+        "bw_kbps": 700.0,
+        "rtt_ms": 45.0,
+        "loss_pct": 2.0,
+        "mean_burst_pkts": 1.5
+      },
+      "http_tcp": {
+        "stall_rate_pct": 97.94,
+        "mean_latency_ms": 1064.8,
+        "p95_latency_ms": 1782.2,
+        "max_stall_ms": 1594.5,
+        "steer_p50_ms": 291.1,
+        "steer_p95_ms": 305.3
+      },
+      "moq_progressive": {
+        "stall_rate_pct": 13.49,
+        "mean_latency_ms": 213.6,
+        "p95_latency_ms": 319.2,
+        "max_stall_ms": 113.3,
+        "tier0_pct": 67.2,
+        "tier1_pct": 27.3,
+        "tier2_pct": 5.5,
+        "psnr_db": 31.115,
+        "ssim": 0.8263,
+        "steer_p50_ms": 22.7,
+        "steer_p95_ms": 46.9
+      }
+    },
+    "lte_congested": {
+      "profile": {
+        "bw_kbps": 480.0,
+        "rtt_ms": 80.0,
+        "loss_pct": 5.0,
+        "mean_burst_pkts": 2.0
+      },
+      "http_tcp": {
+        "stall_rate_pct": 100.0,
+        "mean_latency_ms": 4139.0,
+        "p95_latency_ms": 7150.9,
+        "max_stall_ms": 7275.2,
+        "steer_p50_ms": 1132.1,
+        "steer_p95_ms": 1176.7
+      },
+      "moq_progressive": {
+        "stall_rate_pct": 85.87,
+        "mean_latency_ms": 683.5,
+        "p95_latency_ms": 1224.7,
+        "max_stall_ms": 1048.8,
+        "tier0_pct": 100.0,
+        "tier1_pct": 0.0,
+        "tier2_pct": 0.0,
+        "psnr_db": 31.445,
+        "ssim": 0.8311,
+        "steer_p50_ms": 40.9,
+        "steer_p95_ms": 70.5
+      }
+    },
+    "cellular_poor": {
+      "profile": {
+        "bw_kbps": 320.0,
+        "rtt_ms": 120.0,
+        "loss_pct": 10.0,
+        "mean_burst_pkts": 2.5
+      },
+      "http_tcp": {
+        "stall_rate_pct": 100.0,
+        "mean_latency_ms": 14800.0,
+        "p95_latency_ms": 25048.0,
+        "max_stall_ms": 26082.5,
+        "steer_p50_ms": 3951.8,
+        "steer_p95_ms": 4293.1
+      },
+      "moq_progressive": {
+        "stall_rate_pct": 100.0,
+        "mean_latency_ms": 4186.0,
+        "p95_latency_ms": 7013.0,
+        "max_stall_ms": 7033.5,
+        "tier0_pct": 100.0,
+        "tier1_pct": 0.0,
+        "tier2_pct": 0.0,
+        "psnr_db": 31.445,
+        "ssim": 0.8311,
+        "steer_p50_ms": 60.3,
+        "steer_p95_ms": 149.1
+      }
+    }
+  }
+}

@@ -209,10 +209,18 @@ static inline void rdoq_prune_channel_blocks(
     double lam,
     const double *ac_base_off,
     uint8_t *cbf_row,
+    uint8_t *prev_ac,
     v3_ctx_t *ctx,
-    int is_i_chunk
+    int is_i_chunk,
+    double *out_coded_cost,
+    double *out_zero_dist,
+    int *out_any_nz
 ) {
     const int z_start = is_i_chunk ? 0 : 1;
+    const int use_xch = (!is_i_chunk && prev_ac != NULL) ? 1 : 0;
+    double ch_coded_cost = 0.0;
+    double ch_zero_dist = 0.0;
+    int any_nz = 0;
 
     for (int32_t by = 0; by < bh; ++by) {
         for (int32_t bx = 0; bx < bw; ++bx) {
@@ -223,7 +231,9 @@ static inline void rdoq_prune_channel_blocks(
             int left_cbf = (bx > 0) ? (int)cbf_row[bx - 1] : 0;
             int top_cbf = (by > 0) ? (int)cbf_row[bx] : 0;
             int dc_nz = (!is_i_chunk && qblk[0] != 0) ? 1 : 0;
-            int cbf_ctx = dc_nz * 3 + left_cbf + top_cbf;
+            v3_prob_t *cbf_prob = use_xch
+                ? &ctx->cbf_xch[dc_nz * 6 + (int)prev_ac[b] * 3 + left_cbf + top_cbf]
+                : &ctx->cbf[dc_nz * 3 + left_cbf + top_cbf];
 
             int orig_last_nz = z_start - 1;
             for (int z = 63; z >= z_start; --z) {
@@ -233,8 +243,18 @@ static inline void rdoq_prune_channel_blocks(
                 }
             }
             if (orig_last_nz < z_start) {
-                v3_prob_update(&ctx->cbf[cbf_ctx], 0u);
+                if (out_coded_cost || out_zero_dist) {
+                    double d0_blk = 0.0;
+                    for (int z = z_start; z < 64; ++z) {
+                        double xv = (double)fblk[ZIGZAG_UV[z]];
+                        d0_blk += xv * xv;
+                    }
+                    ch_zero_dist += d0_blk;
+                    ch_coded_cost += d0_blk + lam * v3_bin_bits(cbf_prob, 0u);
+                }
+                v3_prob_update(cbf_prob, 0u);
                 cbf_row[bx] = 0u;
+                if (use_xch) prev_ac[b] = 0u;
                 continue;
             }
 
@@ -319,8 +339,8 @@ static inline void rdoq_prune_channel_blocks(
                 }
             }
 
-            double cbf0_bits = v3_bin_bits(&ctx->cbf[cbf_ctx], 0u);
-            double cbf1_bits = v3_bin_bits(&ctx->cbf[cbf_ctx], 1u);
+            double cbf0_bits = v3_bin_bits(cbf_prob, 0u);
+            double cbf1_bits = v3_bin_bits(cbf_prob, 1u);
             int best_eob = z_start - 1;
             double best_cost = lock_dc ? INFINITY : (sum_d0 + lam * cbf0_bits);
 
@@ -339,13 +359,25 @@ static inline void rdoq_prune_channel_blocks(
                 prefix_cost += cost_coded[e];
             }
 
+            double tail_d0 = 0.0;
+            if (out_coded_cost || out_zero_dist) {
+                for (int z = orig_last_nz + 1; z < 64; ++z) {
+                    double xv = (double)fblk[ZIGZAG_UV[z]];
+                    tail_d0 += xv * xv;
+                }
+                ch_zero_dist += sum_d0 + tail_d0;
+                ch_coded_cost += best_cost + tail_d0;
+            }
+
             if (best_eob < z_start) {
                 for (int z = z_start; z <= orig_last_nz; ++z) {
                     qblk[ZIGZAG_UV[z]] = 0;
                 }
-                v3_prob_update(&ctx->cbf[cbf_ctx], 0u);
+                v3_prob_update(cbf_prob, 0u);
                 cbf_row[bx] = 0u;
+                if (use_xch) prev_ac[b] = 0u;
             } else {
+                any_nz = 1;
                 for (int z = z_start; z < best_eob; ++z) {
                     qblk[ZIGZAG_UV[z]] = q_opt[z];
                 }
@@ -354,8 +386,9 @@ static inline void rdoq_prune_channel_blocks(
                     qblk[ZIGZAG_UV[z]] = 0;
                 }
 
-                v3_prob_update(&ctx->cbf[cbf_ctx], 1u);
+                v3_prob_update(cbf_prob, 1u);
                 cbf_row[bx] = 1u;
+                if (use_xch) prev_ac[b] = 1u;
                 v3_eob_update(ctx, best_eob - z_start);
                 for (int z = z_start; z < best_eob; ++z) {
                     int16_t v = q_opt[z];
@@ -372,20 +405,12 @@ static inline void rdoq_prune_channel_blocks(
             }
         }
     }
+    if (out_coded_cost) *out_coded_cost = ch_coded_cost;
+    if (out_zero_dist) *out_zero_dist = ch_zero_dist;
+    if (out_any_nz) *out_any_nz = any_nz;
 }
 
-/* Prune `[channels, bh, bw, 64]` natural-order int16 DCT blocks in-place using
- * single-pass live v3 adaptive binary context tracking matching
- * `rans_encode_blocks_v3`:
- * - P-chunks (`is_i_chunk == 0`): optimize the 2D DC DPCM plane in raster order
- *   using reconstructed left/top neighbors, then optimize AC (`z=1..63`) with
- *   spatial CBF context `dc_nz * 3 + left_cbf + top_cbf` and power-of-2 EOB.
- * - I-chunks (`is_i_chunk != 0`): joint `z=0..63` scan with spatial CBF context
- *   `left_cbf + top_cbf`, power-of-2 EOB, and `lock_dc = (qblk[0] != 0)` so
- *   nonzero I-chunk DC coefficients are never modified.
- * Returns 0 on success, -1 on invalid arguments or allocation failure.
- */
-NMR_API int32_t rans_rdoq_prune_blocks(
+NMR_API int32_t rans_rdoq_prune_blocks_ex(
     const float *blks,
     int16_t *q_blocks,
     int32_t channels,
@@ -393,7 +418,8 @@ NMR_API int32_t rans_rdoq_prune_blocks(
     int32_t bw,
     float step_f,
     float lam_f,
-    int32_t is_i_chunk
+    int32_t is_i_chunk,
+    int32_t channel_skip
 ) {
     if (!blks || !q_blocks || channels <= 0 || channels > 32 || bh <= 0 || bw <= 0 || step_f <= 0.0f) {
         return -1;
@@ -406,12 +432,28 @@ NMR_API int32_t rans_rdoq_prune_blocks(
     const double step = (double)step_f;
     const double lam = (double)lam_f;
     const double ac_thresh = step * 0.60;
+    const int use_ch_skip = (is_i_chunk == 0 && channel_skip != 0) ? 1 : 0;
     ensure_rans_tables();
 
     uint8_t cbf_stack[256];
     uint8_t *cbf_row = (bw <= 256) ? cbf_stack : (uint8_t *)malloc((size_t)bw);
+    uint8_t prev_ac_stack[256];
+    uint8_t *prev_ac = NULL;
+    uint8_t prev_ac_bak_stack[256];
+    uint8_t *prev_ac_bak = NULL;
     if (!cbf_row) {
         return -1;
+    }
+    if (use_ch_skip) {
+        prev_ac = (n_blocks <= 256) ? prev_ac_stack : (uint8_t *)malloc((size_t)n_blocks);
+        prev_ac_bak = (n_blocks <= 256) ? prev_ac_bak_stack : (uint8_t *)malloc((size_t)n_blocks);
+        if (!prev_ac || !prev_ac_bak) {
+            if (cbf_row != cbf_stack) free(cbf_row);
+            if (prev_ac && prev_ac != prev_ac_stack) free(prev_ac);
+            if (prev_ac_bak && prev_ac_bak != prev_ac_bak_stack) free(prev_ac_bak);
+            return -1;
+        }
+        memset(prev_ac, 0, (size_t)n_blocks);
     }
 
     v3_ctx_t ctx;
@@ -454,10 +496,17 @@ NMR_API int32_t rans_rdoq_prune_blocks(
         }
 
         if (is_i_chunk == 0) {
+            v3_ctx_t ctx_before_ch = ctx;
+            double dc_coded_cost = 0.0;
+            double dc_zero_dist = 0.0;
+            int post_any_dc = 0;
+
             /* 1. P-chunk separate 2D DC DPCM plane optimization */
             uint32_t has_dc = any_dc ? 1u : 0u;
+            double has_dc_bits = v3_bin_bits(&ctx.has_dc, has_dc);
             v3_prob_update(&ctx.has_dc, has_dc);
             if (has_dc) {
+                dc_coded_cost += lam * has_dc_bits;
                 for (int32_t by = 0; by < bh; ++by) {
                     for (int32_t bx = 0; bx < bw; ++bx) {
                         int32_t idx = by * bw + bx;
@@ -506,31 +555,110 @@ NMR_API int32_t rans_rdoq_prune_blocks(
                         }
 
                         q_ch[(size_t)idx * 64u] = best_q;
+                        if (best_q != 0) post_any_dc = 1;
+                        dc_zero_dist += x * x;
+                        dc_coded_cost += best_cost;
                         v3_dc_res_update(&ctx, act, (int32_t)best_q - pred);
                     }
                 }
             }
 
-            /* 2. P-chunk AC-only blocks (z = 1..63) */
+            /* 2. P-chunk AC-only blocks (z = 1..63) + optional Channel-AC / Whole-Channel Skip */
             uint32_t has_ac = any_ac ? 1u : 0u;
+            v3_ctx_t ctx_before_ac = ctx;
+            double has_ac1_bits = has_dc ? v3_bin_bits(&ctx.has_ac, 1u) : 0.0;
+            double has_ac0_bits = has_dc ? v3_bin_bits(&ctx.has_ac, 0u) : 0.0;
             if (has_dc) {
                 v3_prob_update(&ctx.has_ac, has_ac);
             }
-            if (!has_ac) {
-                continue;
+
+            int post_any_ac = 0;
+            if (has_ac) {
+                if (use_ch_skip) {
+                    memcpy(prev_ac_bak, prev_ac, (size_t)n_blocks);
+                }
+                double ac_coded_cost = 0.0;
+                double ac_zero_dist = 0.0;
+                rdoq_prune_channel_blocks(
+                    blks_ch,
+                    q_ch,
+                    bh,
+                    bw,
+                    step,
+                    lam,
+                    ac_base_off,
+                    cbf_row,
+                    NULL,
+                    &ctx,
+                    0,
+                    use_ch_skip ? &ac_coded_cost : NULL,
+                    use_ch_skip ? &ac_zero_dist : NULL,
+                    &post_any_ac
+                );
+                if (use_ch_skip && post_any_ac) {
+                    /* Conservative closed-loop Channel-AC Skip: only drop an active AC channel when
+                     * the rate saving decisively outweighs the residual energy, preventing deferral
+                     * into the next finer-QP Key-P chunk. */
+                    double cost_keep_ac = ac_coded_cost + lam * has_ac1_bits;
+                    double cost_skip_ac = ac_zero_dist + lam * has_ac0_bits;
+                    if (cost_skip_ac + 0.35 * ac_zero_dist < cost_keep_ac) {
+                        for (int32_t b = 0; b < n_blocks; ++b) {
+                            memset(q_ch + (size_t)b * 64u + 1u, 0, 63u * sizeof(int16_t));
+                        }
+                        post_any_ac = 0;
+                        ctx = ctx_before_ac;
+                        if (has_dc) {
+                            v3_prob_update(&ctx.has_ac, 0u);
+                        }
+                        memcpy(prev_ac, prev_ac_bak, (size_t)n_blocks);
+                    }
+                }
             }
 
-            rdoq_prune_channel_blocks(blks_ch, q_ch, bh, bw, step, lam, ac_base_off, cbf_row, &ctx, 0);
+            /* 3. Whole-channel skip when AC is completely zero and dropping DC lowers D + lam*R. */
+            if (use_ch_skip && !post_any_ac && post_any_dc) {
+                double cost_keep_ch = dc_coded_cost + lam * has_ac0_bits;
+                if (dc_zero_dist < cost_keep_ch) {
+                    for (int32_t b = 0; b < n_blocks; ++b) {
+                        q_ch[(size_t)b * 64u] = 0;
+                    }
+                    ctx = ctx_before_ch;
+                }
+            }
         } else {
             /* I-chunk joint DC + AC scan (z = 0..63) */
-            rdoq_prune_channel_blocks(blks_ch, q_ch, bh, bw, step, lam, ac_base_off, cbf_row, &ctx, 1);
+            rdoq_prune_channel_blocks(
+                blks_ch, q_ch, bh, bw, step, lam, ac_base_off, cbf_row, NULL, &ctx, 1, NULL, NULL, NULL
+            );
         }
     }
 
     if (cbf_row != cbf_stack) {
         free(cbf_row);
     }
+    if (prev_ac && prev_ac != prev_ac_stack) {
+        free(prev_ac);
+    }
+    if (prev_ac_bak && prev_ac_bak != prev_ac_bak_stack) {
+        free(prev_ac_bak);
+    }
     return 0;
+}
+
+/* Backward-compatible wrapper preserving exact legacy RDOQ behavior (channel_skip=0). */
+NMR_API int32_t rans_rdoq_prune_blocks(
+    const float *blks,
+    int16_t *q_blocks,
+    int32_t channels,
+    int32_t bh,
+    int32_t bw,
+    float step_f,
+    float lam_f,
+    int32_t is_i_chunk
+) {
+    return rans_rdoq_prune_blocks_ex(
+        blks, q_blocks, channels, bh, bw, step_f, lam_f, is_i_chunk, 0
+    );
 }
 
 /* =========================================================================

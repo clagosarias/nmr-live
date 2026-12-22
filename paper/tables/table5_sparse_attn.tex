@@ -1,0 +1,19 @@
+\begin{table}[t]
+\centering
+\caption{Training-free causal sparse self-attention on Apple M4 MLX (Wan 2.1 1.3B INT8 geometry, 21-frame KV cache with 3-frame Block-0 sinks).}
+\label{tab:sparse-attn}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llrrrrr}
+\toprule
+Res. & Mode & KV \% & Attn Speedup & 30L Block Speedup & Cosine Sim & PSNR (dB) \\
+\midrule
+512x288 & Dense & 100.0\% & 1.00$\times$ & 1.00$\times$ & 1.0000 & $\infty$ \\
+512x288 & Window-6f & 50.0\% & 1.80$\times$ & 1.23$\times$ & 0.9807 & 32.03 \\
+512x288 & Radial & 46.4\% & 1.91$\times$ & 1.25$\times$ & 0.9781 & 31.85 \\
+\midrule
+832x480 & Dense & 100.0\% & 1.00$\times$ & 1.00$\times$ & 1.0000 & $\infty$ \\
+832x480 & Window-6f & 50.0\% & 1.93$\times$ & 1.44$\times$ & 0.9801 & 35.83 \\
+832x480 & Radial & 46.2\% & 2.07$\times$ & 1.48$\times$ & 0.9777 & 35.61 \\
+\bottomrule
+\end{tabular}}
+\end{table}

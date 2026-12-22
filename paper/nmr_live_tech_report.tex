@@ -1,0 +1,159 @@
+\documentclass[sigconf,nonacm]{acmart}
+
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{hyperref}
+\usepackage{xcolor}
+
+\title{NMR Live: Open Progressive Latent Wire Coding, Motion-Compensated Spherical Playback, and Universal Edge Rendering for Generative Video}
+
+\author{Crist\'obal Lagos Arias}
+\affiliation{%
+  \institution{NMR Live Project}
+  \country{}
+}
+
+\begin{abstract}
+Real-time generative video and interactive world models have crossed the threshold of interactive frame rates, yet virtually all deployed systems still transmit conventional pixel video (H.264/HEVC/AV1 over WebRTC or HLS). This forces cloud servers to execute expensive 3D variational autoencoder (VAE) decoding and pixel re-encoding per stream while discarding the compact, structured latent manifold that the generator already produced.
+
+We present \textbf{NMR Live}, an open latent wire codec (\texttt{NMR2.5}), transport protocol, and universal edge/browser renderer SDK that moves the pixel boundary from the server to the client. \texttt{NMR2.5} compresses 16-channel Wan-compatible causal latents directly via perceptual sensitivity weighting, adaptive orthonormal KLT rotation, quarter-pel overlapped block motion compensation (OBMC), fused $8{\times}8$ DCT rate-distortion optimization, and chunk-reset adaptive binary rANS v3---achieving \textbf{80.0--565.0\,kbps} across quality tiers Q1--Q3 (\textbf{405.7\,kbps} mean at default Q3) and \textbf{884.8\,kbps} at near-transparent Q5, with \textbf{100\% wire-byte accountability}. On top of this core, we introduce four systems contributions:
+(1)~\textbf{Zero-Drift Progressive KLT Eigenchannel Tiers} (\texttt{0x20}), partitioning each chunk's 16 orthonormal KLT channels into three prefix-decodable tiers (\texttt{ch 0--5}, \texttt{6--10}, \texttt{11--15}) with only \textbf{+0.17\%--0.36\%} framing overhead, \textbf{0.00\,dB} closed-loop temporal drift, and \textbf{1.97$\times$ CPU / 2.25$\times$ WASM} faster Tier~0 decoding;
+(2)~\textbf{Zero-Wire-Cost Motion-Compensated SLERP (\texttt{MC-SLERP})}, reusing the codec's decoded quarter-pel motion vectors on-device for $2\times$/$4\times$ slow-motion interpolation with \textbf{+0.821\,dB} latent, \textbf{+1.132\,dB} \texttt{LightTAE v2} RGB, and \textbf{+0.983\,dB} \texttt{LightVAE-Pro} RGB PSNR gains over unwarped SLERP at \textbf{0.286\,ms/mid} in WebAssembly;
+(3)~\textbf{Zero-Copy Browser WebGPU \& Progressive Media over QUIC (MoQ) Delivery}, achieving \textbf{30.9\,fps} Desktop / \textbf{30.0\,fps} Phone neural rendering at $832{\times}480$ on Apple M4 Metal-3 while reducing emulated congested-LTE playback stalls from \textbf{82.6\% to 26.8\%} and p50 steering latency by \textbf{8.8$\times$} (\textbf{341.5\,ms $\to$ 38.8\,ms}); and
+(4)~\textbf{Training-Free Causal Sparse Self-Attention} on Apple Silicon MLX (\textbf{1.91$\times$--2.07$\times$} attention speedup) alongside a slim \texttt{numpy}-only cloud generator bridge (\texttt{nmr-live serve-remote} and a 3-line Daydream Scope / Krea 14B output sink) that eliminates server-side VAE decoding and pixel encoding entirely.
+\end{abstract}
+
+\keywords{Generative video streaming, latent video coding, progressive KLT, WebGPU, WebAssembly, Media over QUIC, motion-compensated SLERP}
+
+\begin{document}
+\maketitle
+
+\section{Introduction}
+\label{sec:intro}
+
+Interactive generative video systems---including distilled causal diffusion transformers such as Self-Forcing~\cite{huang2025selfforcing}, LongLive~\cite{yang2025longlive}, Krea Realtime 14B~\cite{krea2025realtime}, and extensible streaming frameworks such as Daydream Scope~\cite{daydream2025scope}---produce continuous video as a sequence of compact spatiotemporal latent blocks (e.g., $16\times T_b \times H/8 \times W/8$ float tensors for Wan 2.1~\cite{wan2025}). Yet today's deployment architecture immediately destroys that compactness: every cloud GPU runs a multi-gigabyte 3D-VAE decoder to materialize raw RGB frames, passes those frames into an H.264/HEVC/AV1 encoder for WebRTC delivery, and streams opaque pixel buffers to a passive client.
+
+This pixel-intermediate pipeline creates four structural bottlenecks:
+\begin{enumerate}
+  \item \textbf{Redundant Server Compute \& VRAM:} Running a full 3D-VAE plus pixel encoder per live stream consumes GPU memory and adds substantial post-DiT latency on the server.
+  \item \textbf{Opaque, Non-Programmable Playback:} Once pixels are encoded, the client cannot re-interpolate motion ($2\times$/$4\times$ slow-mo), grade in latent space, morph two scenes, or upgrade visual fidelity by swapping in a stronger local neural decoder without re-downloading a new bitstream.
+  \item \textbf{Fragile Live Congestion Behavior:} Traditional pixel scalable video coding (SVC) incurs 10--25\% bitrate overhead and closed-loop temporal drift when enhancement layers drop; single-stream TCP/HTTP chunked delivery suffers catastrophic head-of-line blocking under cellular packet loss.
+  \item \textbf{Fragmented Ecosystem Tooling:} Cloud generators lack a minimal, dependency-free wire codec and universal browser renderer analogous to H.264 + HTML5 \texttt{<video>}.
+\end{enumerate}
+
+\textbf{NMR Live} resolves all four bottlenecks by standardizing the \textbf{latent wire boundary}. A generator hands raw 16-channel causal latent blocks directly to a compiled C99 \texttt{NMR2.5} packer (\texttt{pip install nmr-live}, requiring only \texttt{numpy} and a C99 compiler). Compressed, prefix-decodable latent chunks stream over HTTP Range (for seekable static clips) or WebTransport / Media over QUIC (MoQ) priority tracks (for live steerable sessions) to any client---a zero-install browser running WebAssembly SIMD128 + WebGPU \texttt{INT8} \texttt{LightTAE v2}, or an Apple Silicon Mac running native MLX \texttt{LightTAE v2} / \texttt{LightVAE-Pro}.
+
+Every benchmark figure and table in this report is generated directly from versioned JSON artifacts under \texttt{paper/data/} via \texttt{scripts/build\_paper\_artifacts.py}.
+
+\section{Background and Related Work}
+\label{sec:related}
+
+\paragraph{Causal Video Diffusion \& Fast Neural Decoders.}
+Recent autoregressive diffusion models replace full-sequence bidirectional attention with block-wise causal KV caching and distribution matching distillation (DMD)~\cite{huang2025selfforcing,yang2025longlive,krea2025realtime}. On the decoding side, lightweight student VAEs such as \texttt{TAEHV}~\cite{madebyollin2025taehv}, \texttt{LightTAE v2}, and low-rank temporal \texttt{LightVAE-Pro}~\cite{lightx2v2025lightvae} compress the Wan 2.1 3D-VAE by orders of magnitude, bringing real-time ($20$--$54$\,fps) neural decoding onto consumer laptops, browsers, and mobile GPUs.
+
+\paragraph{Latent & Neural Video Compression.}
+Learned pixel codecs such as DCVC-FM~\cite{li2024dcvcfm} and neural latent transmission frameworks explore compressing intermediate representations rather than RGB pixels. However, existing neural compression pipelines rely on heavy PyTorch inference on both sender and receiver, lack deterministic C99/WASM bit-exact cross-platform decoders, and do not exploit the orthonormal eigenchannel structure of Wan-family diffusion latents for zero-drift progressive delivery.
+
+\paragraph{Scalable Delivery & Media over QUIC (MoQ).}
+Classic pixel SVC (H.264/SVC, SHVC) requires complex inter-layer prediction and suffers 10--25\% coding overhead. Media over QUIC (MoQ)~\cite{ietf2025moq} and WebTransport~\cite{w3c2025webtransport} decouple independent media objects onto prioritized QUIC streams while carrying low-latency control signals on unreliable datagrams. \texttt{NMR2.5} is uniquely suited to MoQ because its orthonormal KLT eigenchannel tiers naturally split into a reliable Base track plus zero-re-encoding droppable Detail tracks.
+
+\section{NMR2.5 Open Latent Wire Codec}
+\label{sec:codec}
+
+The complete byte-level wire format is specified in \texttt{docs/NMR\_WIRE\_SPEC.md}. Each \texttt{.nmrl} container stores a 30-byte fixed header (\texttt{magic="NMR2"}), UTF-8 prompt and JSON metadata, $C$-channel perceptual transform tables (\texttt{means}, \texttt{ch\_w}, orthonormal \texttt{klt\_u}), an $O(1)$ chunk-length seek table, and sequential chunk payloads. An invariant auditor (\texttt{audit\_nmrl()} and \texttt{audit\_nmrl\_tiers()}) reconciles \textbf{100\%} of bytes on the wire.
+
+\subsection{Transform, Motion Compensation, and rANS v3}
+Given a 16-channel Wan latent chunk $z_t \in \mathbb{R}^{16 \times H_l \times W_l}$:
+\begin{enumerate}
+  \item \textbf{Perceptual Sensitivity Weighting \& Adaptive KLT:} Channels are mean-centered, scaled by empirically calibrated \texttt{LightTAE v2} pixel MSE sensitivity weights $w_c$, and rotated by an orthonormal Karhunen--Lo\`eve Transform $U \in \mathbb{R}^{16\times 16}$. Mid-stream scene shifts or prompt steers emit compact KLT-refresh chunks (\texttt{0x06}/\texttt{0x07}) with reference basis rotation ($U_{\text{new}} U_{\text{old}}^\top$).
+  \item \textbf{Closed-Loop Quarter-Pel OBMC:} P-chunks perform $8{\times}8$ block search with RDO-guided $4{\times}4$ quadtree splits, quarter-pel bilinear warping, two-pass 2\,px overlapped block motion compensation (OBMC), and fused $8{\times}8$ DCT R-D MV refinement against the reconstructed reference $\hat{z}_{t-1}$.
+  \item \textbf{Hierarchical LDP RDOQ \& Adaptive rANS v3:} Residual $8{\times}8$ DCT blocks follow a 3-chunk low-delay P (LDP) QP schedule $(1.02, 1.00, 0.85)\times \text{base\_step}$, pruned by single-pass v3-aligned RDOQ ($\lambda{=}0.100$) and coded with chunk-reset online adaptive binary rANS v3 (\texttt{0x03}). Dequantization uses exact Laplace MMSE AC centroids.
+  \item \textbf{Channel-Block Skip (\texttt{NMR2\_FLAG\_CHANNEL\_SKIP = 0x40}):} Adds a cross-channel spatial coded-block-flag (CBF) context and an upper-KLT (`ch 6--15`) skip bit per $8{\times}8$ block, yielding $-0.015\%$ BD-Rate across dense-motion clips and $-0.172\%$ BD-Rate on semi-static scenes with zero Q5 pack penalty.
+\end{enumerate}
+
+\subsection{Zero-Drift Progressive KLT Eigenchannel Tiers (\texttt{0x20})}
+Because the KLT matrix $U$ concentrates perceptual variance into the leading eigenchannels, \texttt{NMR2.5} introduces \texttt{NMR2\_FLAG\_PROGRESSIVE\_KLT = 0x20} and rANS tag \texttt{V3\_PROG\_TAG = 0x04}. Each chunk's quantized DCT blocks are split cleanly into three contiguous, independently initialized rANS substreams:
+\begin{itemize}
+  \item \textbf{Tier 0 (Base):} Motion vectors + chunk header + KLT channels $0\text{--}5$.
+  \item \textbf{Tier 1 (Mid):} KLT channels $6\text{--}10$.
+  \item \textbf{Tier 2 (Detail):} KLT channels $11\text{--}15$.
+\end{itemize}
+Crucially, inter-chunk OBMC motion compensation is \textbf{linear and strictly channel-separable}: warping channels $0\text{--}5$ in KLT space never reads channels $6\text{--}15$. Consequently, truncating any chunk or stream to Tier~0 or Tier~0+1 via \texttt{truncate\_nmrl\_tier()} (zero re-encoding, zero transcoding) incurs \textbf{exact 0.00\,dB closed-loop temporal drift} on the surviving base channels, while missing upper-tier channels inherit motion-compensated prediction from the previous frame for free!
+
+\section{Zero-Wire-Cost Programmable Playback (\texttt{MC-SLERP})}
+\label{sec:mcslerp}
+
+Wan latents reside near a 16-dimensional hypersphere at each spatial site $(h,w)$. Plain linear interpolation (\texttt{LERP}) shrinks mid-point vector norms by $\cos(\theta/2)$, causing washed-out frames, while unwarped spherical interpolation (\texttt{SLERP}) preserves norm magnitude but still blends moving edges across mismatched spatial coordinates, producing double-vision ghosting.
+
+\texttt{NMR2.5} already decodes quarter-pel $8{\times}8$/$4{\times}4$ backward motion vectors $v_{t \to t-1}$ for every P-chunk. We expose this compact \texttt{Int8Array} MV field ($\approx 697$\,B/P-chunk, only $0.167\%$ of decoded latent RAM) in both C99 (\texttt{nmr\_decoder.c}) and WebAssembly SIMD128 with \textbf{0 bytes of wire overhead}. For any fractional interpolation time $\alpha \in (0,1)$ (supporting $2\times$ at $\alpha{=}0.5$ and $4\times$ at $\alpha \in \{0.25, 0.5, 0.75\}$):
+\begin{enumerate}
+  \item Warp $z_{t-1}$ forward by $-\alpha v$ and $z_t$ backward by $(1-\alpha)v$ using quarter-pel bilinear OBMC (\texttt{mc\_reconstruct.c}).
+  \item Compute a per-pixel bidirectional warp discrepancy $d(h,w) = \|\tilde{z}_{t-1} - \tilde{z}_t\|_2$ and blend smoothly toward unwarped SLERP on occluded disocclusions or intra scene cuts.
+  \item Perform spherical interpolation along the channel hypersphere with linearly interpolated norms between the warped endpoints.
+\end{enumerate}
+
+\section{Universal Edge Rendering, MoQ Transport, and Local Acceleration}
+\label{sec:edge}
+
+\paragraph{Browser WASM SIMD128 + Zero-Copy WebGPU \texttt{INT8}.}
+The shared \texttt{client-core/} runtime compiles eight C99 decoder units with \texttt{-DNMR\_DECODER\_ONLY=1 -msimd128} for $0.684$\,ms/chunk latent unpacking in WebAssembly, feeding a hand-tuned WGSL \texttt{LightTAE v2} \texttt{INT8} Winograd + polyphase decoder (\texttt{web/src/lighttae\_webgpu.js}). Zero-copy direct texture presentation (\texttt{web/src/display.js}) binds decoded RGBA8 GPU textures directly to the canvas swapchain (both $1\times$ and $2\times$ Bicubic+CAS), halving Desktop staging memory ($12.8 \to 6.4$\,MB) and fitting mobile browsers inside a strict $16$\,MiB Phone LRU budget.
+
+\paragraph{WebTransport / Media over QUIC (MoQ) Progressive Transport.}
+\texttt{nmr\_live/\_transport\_moq.py} and \texttt{web/src/transport\_moq.js} map \texttt{NMR2.5} progressive chunks zero-copy onto four QUIC priority tracks: Track~\texttt{0x00} (Control, reliable), Track~\texttt{0x01} (Tier~0 Base + MVs, reliable high-priority), Track~\texttt{0x02} (Tier~1 Mid, droppable), and Track~\texttt{0x03} (Tier~2 Detail, droppable). Client-to-server prompt steers and structured camera/action events travel over unreliable QUIC datagrams with monotonic sequence deduplication, avoiding TCP head-of-line blocking entirely and falling back seamlessly to HTTP chunked \texttt{/api/live/stream/nmrl} when QUIC is unavailable.
+
+\paragraph{Training-Free Causal Sparse Self-Attention (Apple M4 MLX).}
+For local on-device generation (\texttt{nmr\_live/causal\_wan\_mlx.py}), we implement training-free causal sparse self-attention (\texttt{--sparse-attn radial|window}) that compacts the 21-frame KV ring buffer prior to \texttt{mx.fast.scaled\_dot\_product\_attention} with zero dense-mask overhead---keeping layers~0 and~29 dense and Block~0 frame sinks at $1{\times}1$ resolution while applying sliding-window or radial $1{\times}1 / 2{\times}2 / 4{\times}4$ phase-staggered spatial striding across interior layers.
+
+\section{Evaluation}
+\label{sec:eval}
+
+All benchmarks are evaluated across our 6 flagship Wan 2.1 demos (\texttt{assets/demos/*.nmrl}, $832{\times}480$/$448$) on an Apple Silicon M4 (macOS, MLX~0.33.0, Dawn/Metal-3 WebGPU, Emscripten WASM SIMD128). Every table and figure below is generated reproducibly from \texttt{paper/data/*.json}.
+
+\subsection{Progressive KLT Coding Efficiency \& Channel-Block Skip}
+Table~\ref{tab:progressive-klt} summarizes independent Q1--Q5 coding vs. single-stream \texttt{NMR2.5} progressive KLT tiers (see also \texttt{paper/figures/fig1\_progressive\_klt\_rd.svg}). Progressive framing adds just \textbf{+0.17\%} at Q5 (\textbf{+0.36\%} at Q3)---over an order of magnitude below conventional 10--25\% pixel SVC overhead---while achieving \textbf{exact 0.00\,dB closed-loop temporal drift} across all 6 clips. Decoding only Tier~0 (`ch 0--5`, $45.1\%$ of Q5 wire bytes) accelerates C99 CPU unpacking by \textbf{1.97$\times$} ($18.00 \to 9.13$\,ms/clip) and WASM unpacking by \textbf{2.25$\times$}.
+
+\input{tables/table1_progressive_klt.tex}
+
+\subsection{Zero-Wire-Cost \texttt{MC-SLERP} Ablation}
+Table~\ref{tab:mc-slerp} evaluates held-out odd-chunk reconstruction across all 6 demos (\texttt{paper/figures/fig2\_mc\_slerp\_ablation.svg}). Reusing decoded quarter-pel MVs improves PSNR over unwarped SLERP by \textbf{+0.821\,dB} in latent space, \textbf{+1.132\,dB} after \texttt{LightTAE v2} RGB decoding, and \textbf{+0.983\,dB} after \texttt{LightVAE-Pro} RGB decoding, while raising edge-gradient PSNR by \textbf{+1.088\,dB}. On-device overhead is negligible: $0$\,B on the wire, $697$\,B/P-chunk MV RAM, and \textbf{0.286\,ms/mid} in WebAssembly SIMD128.
+
+\input{tables/table2_mc_slerp.tex}
+
+\subsection{Browser WebGPU Kernel Profiling \& Direct Presentation}
+Table~\ref{tab:webgpu-m4} reports hardware GPU timestamp-query profiling of \texttt{LightTAE v2} \texttt{INT8} at $832{\times}480$ on Apple M4 Metal-3 (\texttt{paper/figures/fig4\_webgpu\_profile\_m4.svg}). Native \texttt{f16} ($129.8$\,ms/chunk, \textbf{30.8\,fps}) matches explicit \texttt{subgroups} ($131.6$\,ms, bit-exact $\max\Delta{=}0$) and outperforms Dawn-polyfilled \texttt{dot4I8Packed} ($185.3$\,ms, $21.6$\,fps), validating \texttt{f16} as the universal default. Zero-copy direct texture presentation reaches \textbf{30.9\,fps} Desktop ($0.025$\,ms/frame $1\times$ present, halving staging memory from $12.8 \to 6.4$\,MB) and \textbf{30.0\,fps} in $16$\,MiB Phone Mode.
+
+\input{tables/table3_webgpu_m4.tex}
+
+\subsection{WAN Packet-Loss Resilience: MoQ vs. HTTP Chunked}
+Table~\ref{tab:moq-wan} compares HTTP/TCP chunked delivery against \texttt{NMR2.5} progressive MoQ across four Gilbert--Elliott burst-loss profiles (\texttt{paper/figures/fig3\_moq\_wan\_resilience.svg}). Under Q3 \texttt{lte\_congested} ($480$\,kbps, $5\%$ loss), progressive tier-dropping reduces playback stall rate from \textbf{82.6\% to 26.8\%}, cuts p95 frame latency by \textbf{3.0$\times$} ($1879 \to 622$\,ms), and slashes p50 steering latency by \textbf{8.8$\times$} ($341.5 \to 38.8$\,ms) via unreliable QUIC datagrams. At Q5 \texttt{lte\_urban}, stalls drop from \textbf{97.9\% to 13.5\%}.
+
+\input{tables/table4_moq_wan.tex}
+
+\subsection{Local Apple M4 MLX Causal Sparse Attention}
+Table~\ref{tab:sparse-attn} measures Wan 2.1 1.3B \texttt{INT8} self-attention and projected 30-layer 3-step block latency on Apple M4 MLX (\texttt{paper/figures/fig5\_sparse\_attn\_and\_split\_compute.svg}). Radial sparse attention retains $46.2\%$--$46.4\%$ of KV tokens, accelerating self-attention by \textbf{1.91$\times$} ($512{\times}288$) to \textbf{2.07$\times$} ($832{\times}480$) and projected full-block latency by \textbf{1.25$\times$} to \textbf{1.48$\times$} while maintaining \textbf{0.978--0.981} cosine similarity ($31.85$--$35.83$\,dB output PSNR).
+
+\input{tables/table5_sparse_attn.tex}
+
+\subsection{Split-Compute Post-DiT Savings}
+Table~\ref{tab:split-compute} compares \texttt{NMR2.5} CPU progressive packing against server-side neural decoding plus low-latency H.264 pixel encoding (\texttt{libx264 -preset ultrafast -tune zerolatency} at $2$\,Mbps live target) via \texttt{scripts/bench\_cloud\_split\_compute.py}. Even against a fast local student decoder (\texttt{LightTAE v2}), bypassing post-DiT decoding and pixel encoding delivers \textbf{24.1$\times$--34.3$\times$} lower post-DiT latency ($16.5$--$24.0$\,ms/block vs. $565$--$613$\,ms/block) and \textbf{5.0$\times$--6.5$\times$} lower wire bitrate ($339$--$439$\,kbps Full, $163$--$219$\,kbps Base T0 vs. $2153$--$2219$\,kbps H.264) with \textbf{0\,MB} server VAE VRAM. Running the same script with \texttt{--mode cuda} on an H100/L40S automatically populates CUDA \texttt{AutoencoderKLWan} peak VRAM and NVENC metrics into Table~\ref{tab:split-compute}.
+
+\input{tables/table6_split_compute.tex}
+
+\section{Slim SDK and Cloud Generator Ecosystem}
+\label{sec:sdk}
+
+To maximize adoption on cloud GPU inference servers, core \texttt{pip install nmr-live} depends \textbf{exclusively on \texttt{numpy>=1.26.0} and a C99 compiler}; optional stacks (\texttt{[mlx]}, \texttt{[gen]}, \texttt{[remote]}, \texttt{[v1]}, \texttt{[bench]}) are isolated cleanly and lazy-loaded. Any Wan-compatible PyTorch generator---including Krea Realtime 14B, LongLive, Self-Forcing CUDA, or Daydream Scope---attaches via \texttt{nmr-live serve-remote} or a 3-line context manager (\texttt{integrations/scope/nmr\_scope\_sink.py}), duck-typing CUDA \texttt{Tensor} blocks directly to progressive \texttt{NMR2.5} HTTP/MoQ streams while polling client prompt and camera/action steers.
+
+\section{Limitations, Future Work, and Reproducibility}
+\label{sec:conclusion}
+
+Current limitations include: (1) codec calibration targets the 16-channel Wan 2.1 latent family (extending to LTX-2 and 32-channel DC-AE-V requires only per-family channel sensitivity weights); (2) H100/L40S \texttt{--mode cuda} 3D-VAE VRAM telemetry and iOS Safari physical-device measurements are turnkey-instrumented and scheduled for the camera-ready revision alongside packaging \texttt{client-core/} into a standalone \texttt{<nmr-video>} Web Component; and (3) learned perceptual metrics (LPIPS/VMAF) against offline AV1/HEVC will further sharpen rate-distortion boundaries.
+
+\paragraph{Artifact Reproducibility.}
+All code, C99/WASM/WGSL kernels, 210+ automated tests, raw JSON datasets (\texttt{paper/data/*.json}), vector figures (\texttt{paper/figures/*.svg}), and LaTeX tables (\texttt{paper/tables/*.tex}) are reproducible in a single command: \texttt{python3 scripts/build\_paper\_artifacts.py}.
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+\end{document}

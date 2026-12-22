@@ -328,6 +328,16 @@ def _load_rans_lib() -> ctypes.CDLL:
         ctypes.c_int32,
     ]
     lib.rans_encode_blocks_v3.restype = ctypes.c_int32
+    lib.rans_encode_blocks_v3_progressive.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+    ]
+    lib.rans_encode_blocks_v3_progressive.restype = ctypes.c_int32
     lib.rans_decode_blocks_2d.argtypes = [
         ctypes.c_void_p,
         ctypes.c_int32,
@@ -337,6 +347,18 @@ def _load_rans_lib() -> ctypes.CDLL:
         ctypes.c_void_p,
     ]
     lib.rans_decode_blocks_2d.restype = ctypes.c_int32
+    lib.rans_decode_blocks_2d_with_alphas_tier.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    lib.rans_decode_blocks_2d_with_alphas_tier.restype = ctypes.c_int32
     lib.rans_encode_int8_stream.argtypes = [
         ctypes.c_void_p,
         ctypes.c_int32,
@@ -429,6 +451,18 @@ def _load_rans_lib() -> ctypes.CDLL:
         ctypes.c_int32,
     ]
     lib.rans_rdoq_prune_blocks.restype = ctypes.c_int32
+    lib.rans_rdoq_prune_blocks_ex.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_float,
+        ctypes.c_float,
+        ctypes.c_int32,
+        ctypes.c_int32,
+    ]
+    lib.rans_rdoq_prune_blocks_ex.restype = ctypes.c_int32
     lib.nmr_quantize_v2_blocks.argtypes = [
         ctypes.c_void_p,
         ctypes.c_int32,
@@ -557,6 +591,15 @@ def _load_rans_lib() -> ctypes.CDLL:
         ctypes.c_void_p,
     ]
     lib.nmr_decoder_decode_chunk.restype = ctypes.c_int32
+    lib.nmr_decoder_decode_chunk_tier.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_void_p,
+    ]
+    lib.nmr_decoder_decode_chunk_tier.restype = ctypes.c_int32
     lib.nmr_decoder_reset.argtypes = [
         ctypes.c_void_p,
         ctypes.c_void_p,
@@ -640,6 +683,11 @@ _LIB = _load_rans_lib()
 
 
 RANS_V3_TAG = 0x03
+RANS_V3_PROG_TAG = 0x04
+RANS_V3_PROG_NUM_TIERS = 3
+RANS_V3_FLAG_DC_DPCM = 0x01
+RANS_V3_FLAG_CHANNEL_SKIP = 0x02
+RANS_V3_FLAG_FORCE_CHANNEL_SKIP = 0x04
 
 
 def encode_dct_blocks_rans(
@@ -648,13 +696,18 @@ def encode_dct_blocks_rans(
     *,
     version: int = 2,
     dc_dpcm: bool = False,
+    channel_skip: bool = False,
+    force_channel_skip: bool = False,
+    progressive: bool = False,
 ) -> bytes:
     """Encode ``[C, bh, bw, 8, 8]`` or ``[C, n_blocks, 64]`` int16 DCT blocks with C99 rANS.
 
     ``version=2`` emits adaptive static-CDF v2 (``0x80|flags``), with optional 2D DC DPCM
     (flag ``0x08``) when ``dc_dpcm_2d=True`` or ``dc_dpcm=True``.
     ``version=3`` emits chunk-reset online adaptive binary rANS v3 (``0x03``),
-    optionally coding DC on a separate 2D DPCM plane when ``dc_dpcm=True`` or ``dc_dpcm_2d=True``.
+    optionally coding DC on a separate 2D DPCM plane when ``dc_dpcm=True`` or ``dc_dpcm_2d=True``,
+    optionally enabling P-chunk Channel-Block Skip (flag ``0x02``) when ``channel_skip=True``,
+    and optionally emitting 3-tier Progressive KLT framing (tag ``0x04``) when ``progressive=True``.
     """
     use_dc_dpcm = bool(dc_dpcm or dc_dpcm_2d)
     arr = np.ascontiguousarray(q_blocks, dtype=np.int16)
@@ -681,18 +734,28 @@ def encode_dct_blocks_rans(
     cap = max(4096, arr.nbytes * 2 + 2048)
     out = np.empty(cap, dtype=np.uint8)
     if version == 3:
+        v3_mode = RANS_V3_FLAG_DC_DPCM if use_dc_dpcm else 0
+        if use_dc_dpcm and (channel_skip or force_channel_skip):
+            v3_mode |= RANS_V3_FLAG_CHANNEL_SKIP
+            if force_channel_skip:
+                v3_mode |= RANS_V3_FLAG_FORCE_CHANNEL_SKIP
+        encode_fn = (
+            _LIB.rans_encode_blocks_v3_progressive if progressive else _LIB.rans_encode_blocks_v3
+        )
         nbytes = int(
-            _LIB.rans_encode_blocks_v3(
+            encode_fn(
                 arr.ctypes.data,
                 channels,
                 bh,
                 bw,
-                1 if use_dc_dpcm else 0,
+                v3_mode,
                 out.ctypes.data,
                 cap,
             )
         )
     elif version == 2:
+        if progressive:
+            raise ValueError("progressive=True requires version=3")
         nbytes = int(
             _LIB.rans_encode_blocks(
                 arr.ctypes.data,
@@ -712,18 +775,28 @@ def encode_dct_blocks_rans(
     return out[:nbytes].tobytes()
 
 
-def decode_dct_blocks_rans(payload: bytes, channels: int, bh: int, bw: int) -> np.ndarray:
-    """Decode NMR2 rANS chunk bytes (v1, v2, or v3) back into ``[C, bh, bw, 8, 8]`` int16 DCT blocks."""
+def decode_dct_blocks_rans(
+    payload: bytes,
+    channels: int,
+    bh: int,
+    bw: int,
+    *,
+    max_tier: int = 2,
+) -> np.ndarray:
+    """Decode NMR2 rANS chunk bytes (v1, v2, v3, or progressive v3) into ``[C, bh, bw, 8, 8]`` int16 blocks."""
     buf = np.frombuffer(payload, dtype=np.uint8)
     out = np.empty((channels, bh, bw, 8, 8), dtype=np.int16)
     rc = int(
-        _LIB.rans_decode_blocks_2d(
+        _LIB.rans_decode_blocks_2d_with_alphas_tier(
             buf.ctypes.data if len(buf) > 0 else None,
             int(len(buf)),
             int(channels),
             int(bh),
             int(bw),
+            int(max_tier),
             out.ctypes.data,
+            0,
+            0,
         )
     )
     if rc != 0:
@@ -1016,8 +1089,9 @@ def rdoq_prune_blocks_c(
     *,
     is_i_chunk: bool,
     lam: float | None = None,
+    channel_skip: bool = False,
 ) -> np.ndarray:
-    """Run C99 RDOQ level pruning and optimal EOB/CBF pruning on ``[C, bh, bw, 8, 8]`` blocks."""
+    """Run C99 RDOQ level pruning and optimal EOB/CBF/channel-skip pruning on ``[C, bh, bw, 8, 8]`` blocks."""
     blks_f = np.ascontiguousarray(blks, dtype=np.float32)
     q_out = np.array(q_blocks, dtype=np.int16, copy=True, order="C")
     if blks_f.shape != q_out.shape:
@@ -1033,7 +1107,7 @@ def rdoq_prune_blocks_c(
         bw = int(blks_f.size // (channels * 64))
     lam_val = float(0.100 * float(step) * float(step) if lam is None else lam)
     rc = int(
-        _LIB.rans_rdoq_prune_blocks(
+        _LIB.rans_rdoq_prune_blocks_ex(
             blks_f.ctypes.data,
             q_out.ctypes.data,
             channels,
@@ -1042,6 +1116,7 @@ def rdoq_prune_blocks_c(
             float(step),
             lam_val,
             1 if is_i_chunk else 0,
+            1 if channel_skip else 0,
         )
     )
     if rc != 0:
@@ -1597,8 +1672,9 @@ class NmrV2Decoder:
         *,
         unproject: bool = True,
         out: np.ndarray | None = None,
+        max_tier: int = 2,
     ) -> np.ndarray | None:
-        """Decode one NMR2 chunk in a single C99 call, optionally writing `[C, H, W]` float32 into `out`."""
+        """Decode one NMR2 chunk in a single C99 call, optionally capping progressive tier ``0..2``."""
         handle = self._require_open()
         buf = np.frombuffer(chunk_bytes, dtype=np.uint8)
         if buf.size == 0:
@@ -1622,11 +1698,12 @@ class NmrV2Decoder:
             out_arr = None
             out_ptr = 0
         rc = int(
-            _LIB.nmr_decoder_decode_chunk(
+            _LIB.nmr_decoder_decode_chunk_tier(
                 handle,
                 buf.ctypes.data,
                 int(buf.size),
                 1 if unproject else 0,
+                int(max_tier),
                 out_ptr,
             )
         )
