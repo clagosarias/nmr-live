@@ -16,7 +16,12 @@ from nmr_live import (
     unpack_nmrl,
     unpack_nmrl_with_motion,
 )
-from nmr_live._codec_wire import NMR2_FLAG_CHANNEL_SKIP, _assemble_nmr2_container
+from nmr_live._codec_wire import (
+    NMR2_FLAG_CHANNEL_SKIP,
+    NMR2_FLAG_PROGRESSIVE_KLT,
+    _assemble_nmr2_container,
+    truncate_nmrl_tier,
+)
 from nmr_live.rans import encode_dct_blocks_rans
 from nmr_live.runtime import slerp_latent_pair
 
@@ -49,6 +54,12 @@ for t in range(1, 6):
 chskip = pack_nmrl(z_chskip, rgb_size=(384, 256), n_rgb_frames=21, fps_num=16, quality=3, prompt="chskip", version=2)
 (directory / 'chskip.nmrl').write_bytes(chskip)
 
+# Progressive KLT fixture (NMR2_FLAG_PROGRESSIVE_KLT = 0x20) + zero-re-encoding tier prefixes
+prog = pack_nmrl(z_chskip, rgb_size=(384, 256), n_rgb_frames=21, fps_num=16, quality=5, prompt="prog", version=2, progressive=True)
+(directory / 'prog.nmrl').write_bytes(prog)
+(directory / 'prog_t0.nmrl').write_bytes(truncate_nmrl_tier(prog, 0))
+(directory / 'prog_t1.nmrl').write_bytes(truncate_nmrl_tier(prog, 1))
+
 
 def save(name, z):
     z[0].swapaxes(0, 1).astype('<f4').tofile(directory / name)
@@ -70,6 +81,8 @@ for file in sorted([*(ROOT/'assets/demos').glob('*.nmrl'), *directory.glob('*.nm
                                 for i in range(3)], axis=2))
     elif file.stem == 'chskip':
         assert (h.flags & NMR2_FLAG_CHANNEL_SKIP) != 0, f"Expected NMR2_FLAG_CHANNEL_SKIP on chskip.nmrl, got {h.flags:#x}"
+    elif file.stem in ('prog', 'prog_t0', 'prog_t1'):
+        assert (h.flags & NMR2_FLAG_PROGRESSIVE_KLT) != 0, f"Expected NMR2_FLAG_PROGRESSIVE_KLT on {file.name}, got {h.flags:#x}"
     elif file.stem == 'alpine_lake':
         save("alpine_mc_slow2x", interpolate_latents(z, factor=2, mode="mc-slerp", motions=motions))
         save("alpine_mc_slow4x", interpolate_latents(z, factor=4, mode="mc-slerp", motions=motions))

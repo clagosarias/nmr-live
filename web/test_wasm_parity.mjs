@@ -100,6 +100,13 @@ try {
       const err4 = compare('alpine_mc_slow4x', mc4, 1e-5);
       console.log('alpine_lake MC-SLERP parity: 2x max_err', err2.toExponential(3),
         '4x max_err', err4.toExponential(3), `(${(ms2 / (chunks.length - 1)).toFixed(3)} ms/mid)`);
+    } else if (name === 'prog') {
+      assert.notEqual(header.flags & 0x20, 0, 'Expected NMR2_FLAG_PROGRESSIVE_KLT (0x20)');
+      const t0Chunks = [...decodeChunks(bytes, wasm, header, {maxTier: 0})];
+      const t1Chunks = [...decodeChunks(bytes, wasm, header, {maxTier: 1})];
+      const errT0 = compare('prog_t0', t0Chunks, 1e-5);
+      const errT1 = compare('prog_t1', t1Chunks, 1e-5);
+      console.log('prog logical maxTier parity: T0 max_err', errT0.toExponential(3), 'T1 max_err', errT1.toExponential(3));
     }
   }
   console.log('Mean warmed unpack', (total/count).toFixed(3), 'ms/chunk');

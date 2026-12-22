@@ -1307,3 +1307,134 @@ def test_dequantize_v2_blocks_laplace_table_unquantized_fallback_and_idct8_parit
     # 4. Confirm demo decode hashes and audit_nmrl() remain 100% bit-exact
     verify_demo_decode_hashes()
 
+
+def test_nmr2_progressive_klt_flag_0x20_zero_drift_truncation_live_and_audit():
+    from nmr_live.codec import (
+        NMR2_FLAG_PROGRESSIVE_KLT,
+        Nmr2LivePacker,
+        Nmr2LiveUnpacker,
+        _decode_v2_chunk,
+        audit_nmrl_tiers,
+        truncate_chunk_tier,
+        truncate_nmrl_tier,
+        unpack_nmrl_header,
+    )
+    from nmr_live.metrics import compute_latent_metrics
+    from nmr_live.rans import NmrV2Decoder
+
+    rng = np.random.default_rng(20262201)
+    # Build a smooth motion clip with decaying KLT channel variance
+    t_len, h, w = 7, 32, 48
+    y, x = np.mgrid[0 : np.pi : 32j, 0 : np.pi : 48j]
+    z = np.zeros((1, 16, t_len, h, w), dtype=np.float32)
+    for t in range(t_len):
+        dx = 0.08 * t
+        for c in range(16):
+            amp = 1.2 * (0.88 ** c)
+            z[0, c, t] = amp * (
+                np.sin((1.0 + 0.2 * c) * (x - dx)) * np.cos((0.8 + 0.15 * c) * y)
+                + 0.15 * rng.standard_normal((h, w))
+            )
+
+    pkt = pack_nmrl(
+        z,
+        rgb_size=(w * 8, h * 8),
+        n_rgb_frames=1 + (t_len - 1) * 4,
+        fps_num=16,
+        quality=5,
+        prompt="progressive-klt",
+        version=2,
+        progressive=True,
+    )
+    hdr = unpack_nmrl_header(pkt)
+    assert (hdr.flags & NMR2_FLAG_PROGRESSIVE_KLT) != 0
+    assert sum(audit_nmrl(pkt).values()) == len(pkt)
+    tier_audit = audit_nmrl_tiers(pkt)
+    assert sum(tier_audit.values()) == len(pkt)
+    assert tier_audit["tier0_base"] > 0
+    assert tier_audit["tier1_mid"] > 0
+    assert tier_audit["tier2_detail"] > 0
+
+    # Zero-re-encoding container prefix truncation
+    pkt_t0 = truncate_nmrl_tier(pkt, 0)
+    pkt_t1 = truncate_nmrl_tier(pkt, 1)
+    assert len(pkt_t0) < len(pkt_t1) < len(pkt)
+    assert sum(audit_nmrl(pkt_t0).values()) == len(pkt_t0)
+    assert sum(audit_nmrl(pkt_t1).values()) == len(pkt_t1)
+    t0_audit = audit_nmrl_tiers(pkt_t0)
+    t1_audit = audit_nmrl_tiers(pkt_t1)
+    assert t0_audit["tier1_mid"] == 0 and t0_audit["tier2_detail"] == 0
+    assert t1_audit["tier1_mid"] > 0 and t1_audit["tier2_detail"] == 0
+
+    rec_full, _, _ = unpack_nmrl(pkt, max_tier=2)
+    rec_t1, _, _ = unpack_nmrl(pkt, max_tier=1)
+    rec_t0, _, _ = unpack_nmrl(pkt, max_tier=0)
+    rec_t0_trunc, _, _ = unpack_nmrl(pkt_t0)
+    rec_t1_trunc, _, _ = unpack_nmrl(pkt_t1)
+    assert np.array_equal(rec_t0, rec_t0_trunc)
+    assert np.array_equal(rec_t1, rec_t1_trunc)
+
+    # Monotonic latent PSNR across single-bitstream tiers
+    psnr0 = compute_latent_metrics(z, rec_t0)["weighted_latent_psnr_db"]
+    psnr1 = compute_latent_metrics(z, rec_t1)["weighted_latent_psnr_db"]
+    psnr2 = compute_latent_metrics(z, rec_full)["weighted_latent_psnr_db"]
+    assert psnr0 < psnr1 < psnr2, f"Expected monotonic tier PSNR, got {psnr0:.2f}, {psnr1:.2f}, {psnr2:.2f}"
+
+    # Zero-Drift Closed-Loop Property: KLT ch 0..5 (Tier 0) and ch 0..10 (Tier 1)
+    # are bit-for-bit identical to Full decode across EVERY chunk in the GOP!
+    with (
+        NmrV2Decoder.from_nmrl(pkt) as dec_f,
+        NmrV2Decoder.from_nmrl(pkt) as dec_1,
+        NmrV2Decoder.from_nmrl(pkt) as dec_0,
+    ):
+        z_prev_py0: np.ndarray | None = None
+        for t in range(hdr.n_chunks):
+            off = hdr.chunk_offsets[t]
+            ln = hdr.chunk_lengths[t]
+            cblob = pkt[off : off + ln]
+            dec_f.decode_chunk(cblob, unproject=False, max_tier=2)
+            dec_1.decode_chunk(cblob, unproject=False, max_tier=1)
+            dec_0.decode_chunk(cblob, unproject=False, max_tier=0)
+            zf = dec_f.z_hat_prev
+            z1 = dec_1.z_hat_prev
+            z0 = dec_0.z_hat_prev
+            assert zf is not None and z1 is not None and z0 is not None
+            assert np.array_equal(z0[:6], zf[:6]), f"Tier 0 drift detected on chunk {t}"
+            assert np.count_nonzero(z0[6:]) == 0, f"Tier 0 upper channels not zero on chunk {t}"
+            assert np.array_equal(z1[:11], zf[:11]), f"Tier 1 drift detected on chunk {t}"
+            assert np.count_nonzero(z1[11:]) == 0, f"Tier 1 upper channels not zero on chunk {t}"
+
+            # Python fallback _decode_v2_chunk matches C99 bit-for-bit at max_tier=0
+            z_py0 = _decode_v2_chunk(
+                cblob, z_prev_py0, hdr.channels, hdr.lat_h, hdr.lat_w, hdr.q_step, max_tier=0
+            )
+            assert np.allclose(z_py0, z0, atol=1e-5)
+            z_prev_py0 = z_py0
+
+    # Live streaming parity + mid-stream dynamic tier drop & recovery (MoQ simulation)
+    packer = Nmr2LivePacker(
+        rgb_size=(w * 8, h * 8), fps_num=16, quality=5, prompt="live-prog", progressive=True
+    )
+    live_blobs = packer.push_block(z)
+    init_bytes = packer.stream_init_bytes()
+    unp_full = Nmr2LiveUnpacker(init_bytes)
+    unp_dyn = Nmr2LiveUnpacker(init_bytes)
+    assert (unp_full.flags & NMR2_FLAG_PROGRESSIVE_KLT) != 0
+
+    dyn_schedule = (2, 2, 2, 0, 1, 2, 2)
+    live_full_chunks = []
+    for t, (blob, mt) in enumerate(zip(live_blobs, dyn_schedule)):
+        out_f = unp_full.decode_chunk(blob, max_tier=2)
+        trunc_blob = truncate_chunk_tier(blob, mt, channels=16)
+        out_d = unp_dyn.decode_chunk(trunc_blob)
+        assert out_d.shape == (1, 16, 1, h, w) and np.all(np.isfinite(out_d))
+        if t < 3:
+            assert np.array_equal(out_f, out_d)
+        live_full_chunks.append(out_f)
+
+    final_nmrl = packer.finalize_nmrl()
+    final_rec, final_hdr, _ = unpack_nmrl(final_nmrl)
+    assert (final_hdr.flags & NMR2_FLAG_PROGRESSIVE_KLT) != 0
+    assert np.array_equal(np.concatenate(live_full_chunks, axis=2), final_rec)
+
+

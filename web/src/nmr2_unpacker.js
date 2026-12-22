@@ -26,7 +26,7 @@ class Reader {
 }
 
 const steps = [0, .52, .34, .22, .14, .08];
-const NMR2_FLAGS_SUPPORTED_MASK = 0x5F; // 0x01|0x02|0x04|0x08|0x10|0x40 (Channel-Block Skip)
+const NMR2_FLAGS_SUPPORTED_MASK = 0x7F; // 0x01|0x02|0x04|0x08|0x10|0x20 (Progressive KLT)|0x40 (Channel-Block Skip)
 
 function fixedHeader(bytes) {
   const r = new Reader(bytes);
@@ -116,6 +116,11 @@ export function* decodeChunks(bytes, wasm, header = parseNmrl(bytes), options = 
   const size = c*h*w, coeffs = c*bh*bw*64;
   if (coeffs > 8_388_608) throw Error('Latent dimensions too large');
   const onMotion = typeof options === 'function' ? options : options?.onMotion ?? null;
+  const maxTier = typeof options === 'object' && options !== null && options.maxTier !== undefined
+    ? options.maxTier
+    : 2;
+  const hasTierDecode = typeof wasm._nmr_decoder_decode_chunk_tier === 'function';
+  if (maxTier !== 2 && !hasTierDecode) throw Error('WASM decoder does not support progressive maxTier');
   let maxChunk = 0;
   for (const len of header.chunk_lengths) if (len > maxChunk) maxChunk = len;
   const allocated = [];
@@ -135,7 +140,10 @@ export function* decodeChunks(bytes, wasm, header = parseNmrl(bytes), options = 
     for (const [t, offset] of header.chunk_offsets.entries()) {
       const length = header.chunk_lengths[t];
       wasm.HEAPU8.set(bytes.subarray(offset, offset+length), raw);
-      check(wasm._nmr_decoder_decode_chunk(dec, raw, length, 1, out), 'chunk');
+      const rc = hasTierDecode
+        ? wasm._nmr_decoder_decode_chunk_tier(dec, raw, length, 1, maxTier, out)
+        : wasm._nmr_decoder_decode_chunk(dec, raw, length, 1, out);
+      check(rc, 'chunk');
       if (onMotion) onMotion(extractLastMotion(dec, bh, bw, wasm), t);
       const start = out >>> 2;
       yield wasm.HEAPF32.slice(start, start+size);
@@ -201,7 +209,7 @@ export function createLiveDecoder(initBytes, wasm) {
     if (raw) { wasm._free(raw); raw = 0; }
   }
 
-  function decodeChunk(chunk) {
+  function decodeChunk(chunk, maxTier = 2) {
     if (disposed) throw Error('Live NMR2 decoder already disposed');
     const length = chunk.byteLength;
     if (!length) throw Error('Empty live NMR2 chunk');
@@ -215,7 +223,12 @@ export function createLiveDecoder(initBytes, wasm) {
       rawCap = nextCap;
     }
     wasm.HEAPU8.set(chunk, raw);
-    check(wasm._nmr_decoder_decode_chunk(dec, raw, length, 1, out), 'chunk');
+    const hasTierDecode = typeof wasm._nmr_decoder_decode_chunk_tier === 'function';
+    if (maxTier !== 2 && !hasTierDecode) throw Error('WASM decoder does not support progressive maxTier');
+    const rc = hasTierDecode
+      ? wasm._nmr_decoder_decode_chunk_tier(dec, raw, length, 1, maxTier, out)
+      : wasm._nmr_decoder_decode_chunk(dec, raw, length, 1, out);
+    check(rc, 'chunk');
     const start = out >>> 2;
     return wasm.HEAPF32.slice(start, start + size);
   }

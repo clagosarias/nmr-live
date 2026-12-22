@@ -422,8 +422,8 @@ def test_nmr_decoder_error_handling() -> None:
         # Decoder state remains valid after rejected KLT refresh chunks
         dec.decode_chunk(blob[off1 : off1 + ln1])
 
-    # Unsupported header flags (> 31) must be rejected by nmr_decoder_init and nmr_decoder_init_live
-    for bad_flags in (32, 0xFF):
+    # Unsupported header flags (bit 0x80 reserved; supported mask is 0x7F) must be rejected
+    for bad_flags in (0x80, 0xFF):
         bad_hdr = bytearray(blob)
         bad_hdr[6] = bad_flags
         with pytest.raises(ValueError):
