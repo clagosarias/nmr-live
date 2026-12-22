@@ -877,6 +877,7 @@ def serve_player(
                         decoder_name=body.get("decoder"),
                         enhance=str(body.get("enhance", DEFAULT_ENHANCER)),
                         progressive=bool(body.get("progressive", False)),
+                        sparse_attn=body.get("sparse_attn"),
                     )
                 except Exception as exc:
                     self._send_json_error(_safe_error_message(exc, "Failed to start live stream"), status=500)

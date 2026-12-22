@@ -50,6 +50,14 @@ def main() -> None:
     st.add_argument("--precision", default="auto", choices=["auto", "int8", "int4"])
     st.add_argument("--steps", type=int, default=3, choices=[1, 2, 3, 4])
     st.add_argument("--no-skip-kv-pass", action="store_true", help="Run extra clean t=0 KV commit pass after denoising")
+    st.add_argument(
+        "--sparse-attn",
+        nargs="?",
+        const="radial",
+        default="none",
+        choices=["none", "window", "radial"],
+        help="Training-free causal sparse self-attention preserving Block 0 frame sinks (default: none; bare flag uses radial)",
+    )
     st.add_argument("--compile", action="store_true", help="Enable experimental per-layer MLX graph compilation")
     st.add_argument(
         "--steer-blocks",
@@ -142,6 +150,7 @@ def main() -> None:
             compile_model=args.compile,
             num_steps=args.steps,
             skip_clean_kv_pass=not args.no_skip_kv_pass,
+            sparse_attn=args.sparse_attn,
             steer_transition_blocks=args.steer_blocks,
             recache_frames=args.recache_frames,
             recache_noise_sigma=args.recache_sigma,
