@@ -6,7 +6,7 @@ This directory contains the reproducible data, vector figures, LaTeX tables, and
 
 - `data/*.json` — Versioned raw benchmark outputs produced by `scripts/bench_*.py` and `web/bench_webgpu_m4.mjs`.
 - `figures/*.svg` — Publication-grade vector SVG figures auto-generated from `data/*.json`:
-  - `fig1_progressive_klt_rd.svg` — NMR2.5 Progressive KLT R-D curves & Tier 0 decode speedup (`1.97× CPU / 2.25× WASM`, `0.00 dB` drift)
+  - `fig1_progressive_klt_rd.svg` — NMR2.5 Progressive KLT R-D curves & Tier 0 decode speedup (`2.08× CPU / 2.25× WASM`, `0.00 dB` drift)
   - `fig2_mc_slerp_ablation.svg` — Zero-wire-cost `MC-SLERP` held-out reconstruction (`+0.821 dB` Latent, `+1.132 dB` LightTAE v2, `+0.983 dB` LightVAE-Pro)
   - `fig3_moq_wan_resilience.svg` — WebTransport/MoQ progressive tier-dropping vs. HTTP/TCP stall rate & p95 frame latency
   - `fig4_webgpu_profile_m4.svg` — Apple M4 Metal-3 WebGPU `LightTAE v2` INT8 pass breakdown & accelerator ablation (`f16` vs `subgroups` vs `dot4`)

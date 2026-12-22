@@ -3,15 +3,15 @@
 ## Table 1: Progressive KLT Eigenchannel Tiers
 | Configuration | kbps | % Full | PSNR (dB) | SSIM | Unpack (ms) | Notes |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| Independent Q1 | 123.7 | 100.0% | 33.16 | 0.8783 | 6.11 | Baseline |
-| Independent Q3 | 405.7 | 100.0% | 39.54 | 0.9709 | 10.82 | Baseline |
-| Independent Q5 | 884.8 | 100.0% | 48.58 | 0.9962 | 17.95 | Baseline |
-| Progressive Q3 · T0 (ch 0–5) | 207.3 | 50.9% | 31.22 | 0.8214 | 6.36 | 0.00 dB drift |
-| Progressive Q3 · T0+1 (ch 0–10) | 326.7 | 80.2% | 35.87 | 0.9291 | 8.98 | 0.00 dB drift |
-| Progressive Q3 · Full (ch 0–15) | 407.1 | 100.0% | 39.54 | 0.9709 | 10.93 | +0.36% ovh |
-| Progressive Q5 · T0 (ch 0–5) | 400.4 | 45.1% | 31.45 | 0.8311 | 9.13 | 1.97× CPU |
-| Progressive Q5 · T0+1 (ch 0–10) | 669.4 | 75.5% | 37.22 | 0.9468 | 13.96 | 0.00 dB drift |
-| Progressive Q5 · Full (ch 0–15) | 886.2 | 100.0% | 48.58 | 0.9962 | 18.00 | +0.17% ovh |
+| Independent Q1 | 123.7 | 100.0% | 33.16 | 0.8784 | 3.79 | Baseline |
+| Independent Q3 | 405.7 | 100.0% | 39.54 | 0.9709 | 9.14 | Baseline |
+| Independent Q5 | 884.8 | 100.0% | 48.58 | 0.9962 | 17.12 | Baseline |
+| Progressive Q3 · T0 (ch 0–5) | 207.4 | 50.9% | 31.22 | 0.8214 | 4.95 | 0.00 dB drift |
+| Progressive Q3 · T0+1 (ch 0–10) | 326.7 | 80.2% | 35.87 | 0.9291 | 7.15 | 0.00 dB drift |
+| Progressive Q3 · Full (ch 0–15) | 407.1 | 100.0% | 39.54 | 0.9709 | 8.84 | +0.36% ovh |
+| Progressive Q5 · T0 (ch 0–5) | 400.4 | 45.1% | 31.45 | 0.8311 | 7.89 | 2.08× CPU |
+| Progressive Q5 · T0+1 (ch 0–10) | 669.4 | 75.5% | 37.22 | 0.9468 | 12.49 | 0.00 dB drift |
+| Progressive Q5 · Full (ch 0–15) | 886.2 | 100.0% | 48.58 | 0.9962 | 16.40 | +0.17% ovh |
 
 ## Table 2: Zero-Wire-Cost MC-SLERP Ablation
 | Method | Latent PSNR | Edge PSNR | LightTAE RGB | LightVAE-Pro RGB | C99 (ms/mid) | WASM (ms/mid) |
@@ -54,6 +54,6 @@
 ## Table 6: Split-Compute Post-DiT Benchmark (Local M4 Dry-Run; H100 `--mode cuda` Drop-In Ready)
 | Clip | NMR2.5 Pack | Local VAE+H.264 | Speedup | NMR Full / T0 (kbps) | H.264 Live (kbps) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `alpine_lake.nmrl` | 18.2 ms | 612.9 ms | **33.6×** | 347 / 168 | 2153 |
-| `cafe_conversation.nmrl` | 24.0 ms | 578.6 ms | **24.1×** | 439 / 219 | 2213 |
-| `golden_retriever_meadow.nmrl` | 16.5 ms | 565.2 ms | **34.3×** | 339 / 163 | 2219 |
+| `alpine_lake.nmrl` | 11.6 ms | 765.5 ms | **66.1×** | 347 / 168 | 2153 |
+| `cafe_conversation.nmrl` | 26.3 ms | 583.0 ms | **22.1×** | 439 / 219 | 2213 |
+| `golden_retriever_meadow.nmrl` | 16.5 ms | 563.8 ms | **34.2×** | 339 / 163 | 2218 |

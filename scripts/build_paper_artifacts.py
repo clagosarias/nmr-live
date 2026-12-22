@@ -90,7 +90,9 @@ def build_fig1_progressive_klt(prog: dict[str, Any], out_path: Path) -> None:
     w, h = 880, 360
     s = _svg_open(w, h, "NMR2.5 Progressive KLT Rate-Distortion and Tier Decode Speedup")
     s.append('<text x="24" y="26" class="title">NMR2.5 Progressive KLT Eigenchannel Tiers (6-Clip Mean, 0.00 dB Closed-Loop Drift)</text>')
-    s.append('<text x="24" y="42" class="subtitle">Single-stream prefix truncation (ch 0-5 / 6-10 / 11-15) adds only +0.17% (Q5) / +0.36% (Q3) overhead with 1.97x faster Base decode</text>')
+    pr = prog["summary_progressive"]
+    q5_t0_speedup = pr["Q5_T2"]["unpack_ms"] / max(1e-6, pr["Q5_T0"]["unpack_ms"])
+    s.append(f'<text x="24" y="42" class="subtitle">Single-stream prefix truncation (ch 0-5 / 6-10 / 11-15) adds only +{prog["progressive_overhead_pct"]["Q5"]:.2f}% (Q5) / +{prog["progressive_overhead_pct"]["Q3"]:.2f}% (Q3) overhead with {q5_t0_speedup:.2f}x faster Base decode</text>')
 
     # Left plot: R-D curve
     px, py, pw, ph = 64, 64, 380, 236
@@ -187,7 +189,7 @@ def build_fig1_progressive_klt(prog: dict[str, Any], out_path: Path) -> None:
     # Callout badge
     s.append(f'<rect x="{rx + 12}" y="{ry + 10}" width="170" height="40" fill="#ECFDF5" stroke="#A7F3D0" rx="4"/>')
     s.append(f'<text x="{rx + 20}" y="{ry + 26}" class="badge">Q5 T0: 45.1% wire bytes</text>')
-    s.append(f'<text x="{rx + 20}" y="{ry + 41}" class="badge">1.97x CPU / 2.25x WASM</text>')
+    s.append(f'<text x="{rx + 20}" y="{ry + 41}" class="badge">{q5_t0_speedup:.2f}x CPU / 2.25x WASM</text>')
 
     out_path.write_text(_svg_close(s), encoding="utf-8")
 
@@ -520,6 +522,7 @@ def build_tables(
     # Table 1: Progressive KLT & Channel-Block Skip
     pr = prog["summary_progressive"]
     ind = prog["summary_independent"]
+    q5_t0_speedup = pr["Q5_T2"]["unpack_ms"] / max(1e-6, pr["Q5_T0"]["unpack_ms"])
     t1_rows = [
         ("Independent Q1", ind["Q1"]["kbps"], 100.0, ind["Q1"]["psnr_db"], ind["Q1"]["ssim"], ind["Q1"]["unpack_ms"], "Baseline"),
         ("Independent Q3", ind["Q3"]["kbps"], 100.0, ind["Q3"]["psnr_db"], ind["Q3"]["ssim"], ind["Q3"]["unpack_ms"], "Baseline"),
@@ -527,7 +530,7 @@ def build_tables(
         ("Progressive Q3 · T0 (ch 0--5)", pr["Q3_T0"]["kbps"], pr["Q3_T0"]["pct_of_full"], pr["Q3_T0"]["psnr_db"], pr["Q3_T0"]["ssim"], pr["Q3_T0"]["unpack_ms"], "0.00 dB drift"),
         ("Progressive Q3 · T0+1 (ch 0--10)", pr["Q3_T1"]["kbps"], pr["Q3_T1"]["pct_of_full"], pr["Q3_T1"]["psnr_db"], pr["Q3_T1"]["ssim"], pr["Q3_T1"]["unpack_ms"], "0.00 dB drift"),
         ("Progressive Q3 · Full (ch 0--15)", pr["Q3_T2"]["kbps"], 100.0, pr["Q3_T2"]["psnr_db"], pr["Q3_T2"]["ssim"], pr["Q3_T2"]["unpack_ms"], f"+{prog['progressive_overhead_pct']['Q3']:.2f}\\% ovh"),
-        ("Progressive Q5 · T0 (ch 0--5)", pr["Q5_T0"]["kbps"], pr["Q5_T0"]["pct_of_full"], pr["Q5_T0"]["psnr_db"], pr["Q5_T0"]["ssim"], pr["Q5_T0"]["unpack_ms"], "1.97$\\times$ CPU"),
+        ("Progressive Q5 · T0 (ch 0--5)", pr["Q5_T0"]["kbps"], pr["Q5_T0"]["pct_of_full"], pr["Q5_T0"]["psnr_db"], pr["Q5_T0"]["ssim"], pr["Q5_T0"]["unpack_ms"], f"{q5_t0_speedup:.2f}$\\times$ CPU"),
         ("Progressive Q5 · T0+1 (ch 0--10)", pr["Q5_T1"]["kbps"], pr["Q5_T1"]["pct_of_full"], pr["Q5_T1"]["psnr_db"], pr["Q5_T1"]["ssim"], pr["Q5_T1"]["unpack_ms"], "0.00 dB drift"),
         ("Progressive Q5 · Full (ch 0--15)", pr["Q5_T2"]["kbps"], 100.0, pr["Q5_T2"]["psnr_db"], pr["Q5_T2"]["ssim"], pr["Q5_T2"]["unpack_ms"], f"+{prog['progressive_overhead_pct']['Q5']:.2f}\\% ovh"),
     ]
