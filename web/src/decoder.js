@@ -24,7 +24,7 @@ const supervisor = new BackendSupervisor({
   ortBaseUrl: new URL('../ort/', import.meta.url).href,
 });
 
-async function handleStep({id, streamId, index, h, w, z}) {
+async function handleStep({id, streamId, index, h, w, z, directPresent = false, hd = false}) {
   let latent = z;
   if (!latent) {
     latent = store.getLatent(streamId, index);
@@ -34,6 +34,24 @@ async function handleStep({id, streamId, index, h, w, z}) {
     }
   }
   const start = performance.now();
+  if (directPresent && supervisor.canDirectPresent) {
+    const res = await supervisor.stepDirect(latent, h, w, index, {hd});
+    if (!res) return;
+    postMessage({
+      type: 'presented',
+      id,
+      index,
+      nFrames: res.nFrames,
+      width: res.width,
+      height: res.height,
+      gpu: res.gpu,
+      native: res.native,
+      phoneMode: res.phoneMode,
+      directPresent: true,
+      ms: performance.now() - start,
+    });
+    return;
+  }
   const res = await supervisor.step(latent, h, w, index, recyclePool);
   if (!res) return; // GPU loss triggered recovery + reset event
   postMessage(
@@ -62,7 +80,12 @@ self.onmessage = async ({data}) => {
         url: data.url,
         nativeUrl: data.nativeUrl,
         profile,
+        accelMode: data.accelMode || 'auto',
+        canvas: data.canvas || null,
       });
+    } else if (data.type === 'attachCanvas') {
+      const attached = supervisor.attachCanvas(data.canvas || null, data.options || {});
+      postMessage({type: 'canvasAttached', attached, directPresent: attached});
     } else if (data.type === 'load') {
       await store.handleLoad(data);
     } else if (data.type === 'prepare') {

@@ -20,6 +20,7 @@ expected = {
     "src/latent_store.js",
     "src/decoder.js",
     "src/lighttae_webgpu.js",
+    "src/webgpu_present.js",
     "src/backends/common.js",
     "src/backends/native_webgpu.js",
     "src/backends/ort_loader.js",

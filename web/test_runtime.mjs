@@ -8,7 +8,11 @@ import {PROFILES, detectDefaultProfileName, resolveProfile} from './src/profiles
 import {PlaybackFSM} from './src/playback_fsm.js';
 import {LatentStore} from './src/latent_store.js';
 import {BackendSupervisor} from './src/backends/supervisor.js';
-import {createExecutionPolicy} from './src/lighttae_webgpu.js';
+import {
+  createExecutionPolicy,
+  detectWebGpuCapabilities,
+  resolveAccelMode,
+} from './src/lighttae_webgpu.js';
 import {lintAllWgsl, lintWgslShader} from './lint_wgsl.mjs';
 
 // 1. RuntimeProfile invariants (P3)
@@ -289,4 +293,99 @@ assert.equal(phonePolicy.outputBufferBytes(100), 100 * 4);
   }
 }
 
-console.log('All runtime architecture tests passed (profiles, PlaybackFSM, LatentStore MV/LRU, BackendSupervisor, ExecutionPolicy, WGSL lint).');
+// 7. Phase 1.2 WebGPU capability detection, accelMode selection, render-stage WGSL lint & directPresent fallback
+{
+  const safariCaps = detectWebGpuCapabilities(
+    {features: new Set(['shader-f16']), info: {vendor: 'apple', architecture: 'metal-3'}},
+    {wgslLanguageFeatures: new Set()},
+  );
+  assert.equal(safariCaps.f16, true);
+  assert.equal(safariCaps.subgroups, false);
+  assert.equal(safariCaps.dot4, false);
+  assert.equal(resolveAccelMode('auto', safariCaps), 'f16');
+  assert.equal(resolveAccelMode('subgroups', safariCaps), 'f16');
+  assert.equal(resolveAccelMode('dot4', safariCaps), 'f16');
+
+  const m4Caps = detectWebGpuCapabilities(
+    {features: new Set(['shader-f16', 'subgroups', 'timestamp-query']), info: {vendor: 'apple', subgroupMinSize: 32, subgroupMaxSize: 32}},
+    {wgslLanguageFeatures: new Set(['packed_4x8_integer_dot_product'])},
+  );
+  assert.equal(m4Caps.subgroups, true);
+  assert.equal(m4Caps.dot4, true);
+  assert.equal(m4Caps.timestampQuery, true);
+  assert.equal(resolveAccelMode('auto', m4Caps), 'f16');
+  assert.equal(resolveAccelMode('subgroups', m4Caps), 'subgroups');
+  assert.equal(resolveAccelMode('dot4', m4Caps), 'dot4');
+
+  // Guard subgroupMinSize < 16 against 16-lane butterfly reduction
+  assert.equal(resolveAccelMode('subgroups', {...m4Caps, subgroupMinSize: 8}), 'f16');
+
+  // WGSL linter: @vertex/@fragment render shaders + missing `enable subgroups;` check
+  const goodRender = lintWgslShader('goodRender', `
+    @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }
+    @fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }
+  `);
+  assert.equal(goodRender.length, 0);
+
+  const badSubgroup = lintWgslShader('badSubgroup', `
+    enable f16;
+    @compute @workgroup_size(16)
+    fn cs() { let x = subgroupShuffleXor(1.0, 1u); }
+  `);
+  assert.ok(badSubgroup.some(e => e.includes('enable subgroups')));
+
+  const badCompute = lintWgslShader('badCompute', `
+    @compute fn cs() {}
+  `);
+  assert.ok(badCompute.some(e => e.includes('@workgroup_size')));
+
+  const lintRes = lintAllWgsl();
+  assert.equal(lintRes.errors.length, 0);
+  assert.ok(lintRes.count >= 14, `Expected >=14 linted shaders (compute + optional + present), got ${lintRes.count}`);
+
+  // BackendSupervisor directPresent capability & safe non-native fallback
+  const events = [];
+  const sup = new BackendSupervisor({
+    onEvent: e => events.push(e),
+    requestAdapter: async () => ({features: new Set(['shader-f16'])}),
+    createBackends: async kind => {
+      if (kind === 'native-webgpu') {
+        return {
+          kind,
+          gpu: true,
+          native: true,
+          accelMode: 'f16',
+          directPresent: false,
+          async init({canvas}) { this.directPresent = !!canvas; },
+          attachCanvas(c) { this.directPresent = !!c; return this.directPresent; },
+          async step() { return [new Uint8ClampedArray(16)]; },
+          async stepDirect() { return {textures: [{}], width: 8, height: 8, nFrames: 1}; },
+          async setProfile() {},
+          async dispose() {},
+        };
+      }
+      return {
+        kind,
+        gpu: false,
+        native: false,
+        async init() {},
+        async step() { return [new Uint8ClampedArray(16)]; },
+        async setProfile() {},
+        async dispose() {},
+      };
+    },
+  });
+  await sup.init({url: 'x.onnx', nativeUrl: 'x.bin', profile: 'desktop'});
+  assert.equal(sup.canDirectPresent, true);
+  assert.equal(sup.attachCanvas({fake: true}), true);
+  const directRes = await sup.stepDirect(new Float32Array(16), 1, 1, 0, {hd: true});
+  assert.equal(directRes.directPresent, true);
+  assert.equal(directRes.nFrames, 1);
+
+  await sup.fallbackToCpu();
+  assert.equal(sup.canDirectPresent, false);
+  await assert.rejects(() => sup.stepDirect(new Float32Array(16), 1, 1, 0), /NativeWebGpuBackend/);
+  await sup.shutdown();
+}
+
+console.log('All runtime architecture tests passed (profiles, PlaybackFSM, LatentStore MV/LRU, BackendSupervisor, ExecutionPolicy, Phase 1.2 accel/present, WGSL lint).');

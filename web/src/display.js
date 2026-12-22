@@ -40,6 +40,8 @@ void main(){
   color=vec4((center+weight*(n+s+w+e))/(1.+4.*weight),1.);
 }`;
 
+export {PRESENT_CATMULL_CAS_WGSL, WGSL_PRESENT_SHADERS, WebGpuPresenter} from './webgpu_present.js';
+
 export function display(canvas) {
   const gl = canvas.getContext('webgl2', {alpha:false, antialias:false, preserveDrawingBuffer:false});
   if (!gl) {

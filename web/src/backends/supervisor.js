@@ -26,6 +26,8 @@ export class BackendSupervisor {
     this.createBackends = createBackends;
 
     this.profile = resolveProfile('desktop');
+    this.accelMode = 'auto';
+    this.directCanvas = null;
     this.onnxUrl = null;
     this.nativeModelUrl = null;
     this.backend = null;
@@ -43,6 +45,10 @@ export class BackendSupervisor {
 
   get phoneMode() {
     return this.profile.phoneMode;
+  }
+
+  get canDirectPresent() {
+    return !!(this.backend?.native && typeof this.backend.stepDirect === 'function');
   }
 
   async _instantiateBackend(kind) {
@@ -71,6 +77,8 @@ export class BackendSupervisor {
       await next.init({
         ...initArgs,
         profile: this.profile,
+        accelMode: this.accelMode,
+        canvas: kind === 'native-webgpu' ? this.directCanvas : null,
         fetchModel: this.fetchModel,
         ortBaseUrl: this.ortBaseUrl,
         ortModule: this.ortModule,
@@ -92,15 +100,19 @@ export class BackendSupervisor {
       native: next.native,
       phoneMode: this.profile.phoneMode,
       profile: this.profile.name,
+      accelMode: next.accelMode || (next.native ? 'f16' : null),
+      directPresent: !!next.directPresent,
       detail,
     });
     return next;
   }
 
-  async init({url, nativeUrl = null, profile = null, phoneMode = false, lowMemory = false}) {
+  async init({url, nativeUrl = null, profile = null, phoneMode = false, lowMemory = false, accelMode = 'auto', canvas = null}) {
     this.onnxUrl = url || null;
     this.nativeModelUrl = nativeUrl || null;
     this.profile = resolveProfile(profile ?? {phoneMode, lowMemory});
+    this.accelMode = accelMode || 'auto';
+    if (canvas !== null) this.directCanvas = canvas;
     this.nativeRetryCount = 0;
 
     const adapter = await this.requestAdapter();
@@ -223,6 +235,36 @@ export class BackendSupervisor {
       throw Error('No CPU fallback model URL configured after GPU device loss');
     }
     return this._activate('ort-wasm', {modelUrl: this.onnxUrl}, detail);
+  }
+
+  attachCanvas(canvas, options = {}) {
+    this.directCanvas = canvas || null;
+    if (this.canDirectPresent && typeof this.backend.attachCanvas === 'function') {
+      return this.backend.attachCanvas(canvas, options);
+    }
+    return false;
+  }
+
+  async stepDirect(latent, h, w, index, options = {}) {
+    if (!this.backend) throw Error('Decoder backend not initialized');
+    if (!this.canDirectPresent) {
+      throw Error('Direct GPU presentation requires active NativeWebGpuBackend');
+    }
+    const startedOnGpu = this.gpu;
+    try {
+      const res = await this.backend.stepDirect(latent, h, w, index, options);
+      return {
+        ...res,
+        gpu: this.gpu,
+        native: this.native,
+        phoneMode: this.profile.phoneMode,
+        directPresent: true,
+      };
+    } catch (err) {
+      if (!startedOnGpu && !this.recovering) throw err;
+      await this.recoverFromGpuLoss();
+      return null;
+    }
   }
 
   async step(latent, h, w, index, recyclePool = null) {
