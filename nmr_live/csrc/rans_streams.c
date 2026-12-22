@@ -31,51 +31,102 @@ NMR_API int32_t nmr_derive_rans_band_alphas(
         int64_t b_nzcnt[N_BANDS] = {0};
         int64_t b_nz_abs[N_BANDS] = {0};
         const int16_t *ch_base = blocks + (size_t)k * (size_t)n_blocks * 64u;
-        for (int32_t b = 0; b < n_blocks; ++b) {
-            const int16_t *blk = ch_base + (size_t)b * 64u;
-#if defined(__wasm_simd128__)
-            v128_t any = wasm_v128_load(blk);
-            any = wasm_v128_or(any, wasm_v128_load(blk + 8));
-            any = wasm_v128_or(any, wasm_v128_load(blk + 16));
-            any = wasm_v128_or(any, wasm_v128_load(blk + 24));
-            any = wasm_v128_or(any, wasm_v128_load(blk + 32));
-            any = wasm_v128_or(any, wasm_v128_load(blk + 40));
-            any = wasm_v128_or(any, wasm_v128_load(blk + 48));
-            any = wasm_v128_or(any, wasm_v128_load(blk + 56));
-            if (!wasm_v128_any_true(any)) continue;
-            for (int i = 0; i < 64; i += 8) {
-                if (!wasm_v128_any_true(wasm_v128_load(blk + i))) continue;
-                for (int j = 0; j < 8; ++j) {
-                    int16_t v = blk[i + j];
-                    if (v != 0) {
-                        int bd = BAND_OF_NAT[i + j];
-                        b_nzcnt[bd] += 1;
-                        b_nz_abs[bd] += (v < 0) ? -(int64_t)v : (int64_t)v;
-                    }
+        int32_t b_start = 0;
+        while (b_start < n_blocks) {
+            int32_t chunk = n_blocks - b_start;
+            if (chunk > 65535) chunk = 65535;
+            uint32_t pos_nzcnt[64] = {0};
+            uint32_t pos_nzabs[64] = {0};
+#if defined(__AVX2__)
+            const __m256i vzero = _mm256_setzero_si256();
+            const __m256i vone16 = _mm256_set1_epi16(1);
+            for (int32_t b = 0; b < chunk; ++b) {
+                const int16_t *blk = ch_base + (size_t)(b_start + b) * 64u;
+                for (int i = 0; i < 64; i += 16) {
+                    __m256i v = _mm256_loadu_si256((const __m256i *)(const void *)(blk + i));
+                    __m256i va = _mm256_abs_epi16(v);
+                    __m256i nz16 = _mm256_andnot_si256(_mm256_cmpeq_epi16(v, vzero), vone16);
+
+                    __m256i va_lo = _mm256_cvtepu16_epi32(_mm256_castsi256_si128(va));
+                    __m256i va_hi = _mm256_cvtepu16_epi32(_mm256_extracti128_si256(va, 1));
+                    __m256i nz_lo = _mm256_cvtepu16_epi32(_mm256_castsi256_si128(nz16));
+                    __m256i nz_hi = _mm256_cvtepu16_epi32(_mm256_extracti128_si256(nz16, 1));
+
+                    __m256i acc_abs_lo = _mm256_loadu_si256((const __m256i *)(const void *)(pos_nzabs + i));
+                    __m256i acc_abs_hi = _mm256_loadu_si256((const __m256i *)(const void *)(pos_nzabs + i + 8));
+                    __m256i acc_cnt_lo = _mm256_loadu_si256((const __m256i *)(const void *)(pos_nzcnt + i));
+                    __m256i acc_cnt_hi = _mm256_loadu_si256((const __m256i *)(const void *)(pos_nzcnt + i + 8));
+
+                    _mm256_storeu_si256((__m256i *)(void *)(pos_nzabs + i), _mm256_add_epi32(acc_abs_lo, va_lo));
+                    _mm256_storeu_si256((__m256i *)(void *)(pos_nzabs + i + 8), _mm256_add_epi32(acc_abs_hi, va_hi));
+                    _mm256_storeu_si256((__m256i *)(void *)(pos_nzcnt + i), _mm256_add_epi32(acc_cnt_lo, nz_lo));
+                    _mm256_storeu_si256((__m256i *)(void *)(pos_nzcnt + i + 8), _mm256_add_epi32(acc_cnt_hi, nz_hi));
+                }
+            }
+#elif defined(__ARM_NEON)
+            const int16x8_t vzero = vdupq_n_s16(0);
+            const uint16x8_t vone16 = vdupq_n_u16(1);
+            for (int32_t b = 0; b < chunk; ++b) {
+                const int16_t *blk = ch_base + (size_t)(b_start + b) * 64u;
+                for (int i = 0; i < 64; i += 8) {
+                    int16x8_t v = vld1q_s16(blk + i);
+                    uint16x8_t va = vreinterpretq_u16_s16(vabsq_s16(v));
+                    uint16x8_t nz16 = vbicq_u16(vone16, vceqq_s16(v, vzero));
+
+                    uint32x4_t acc_abs_lo = vld1q_u32(pos_nzabs + i);
+                    uint32x4_t acc_abs_hi = vld1q_u32(pos_nzabs + i + 4);
+                    uint32x4_t acc_cnt_lo = vld1q_u32(pos_nzcnt + i);
+                    uint32x4_t acc_cnt_hi = vld1q_u32(pos_nzcnt + i + 4);
+
+                    vst1q_u32(pos_nzabs + i, vaddw_u16(acc_abs_lo, vget_low_u16(va)));
+                    vst1q_u32(pos_nzabs + i + 4, vaddw_u16(acc_abs_hi, vget_high_u16(va)));
+                    vst1q_u32(pos_nzcnt + i, vaddw_u16(acc_cnt_lo, vget_low_u16(nz16)));
+                    vst1q_u32(pos_nzcnt + i + 4, vaddw_u16(acc_cnt_hi, vget_high_u16(nz16)));
+                }
+            }
+#elif defined(__wasm_simd128__)
+            const v128_t vzero = wasm_i16x8_splat(0);
+            const v128_t vone16 = wasm_i16x8_splat(1);
+            for (int32_t b = 0; b < chunk; ++b) {
+                const int16_t *blk = ch_base + (size_t)(b_start + b) * 64u;
+                for (int i = 0; i < 64; i += 8) {
+                    v128_t v = wasm_v128_load(blk + i);
+                    v128_t va = wasm_i16x8_abs(v);
+                    v128_t nz16 = wasm_v128_and(wasm_i16x8_ne(v, vzero), vone16);
+
+                    v128_t va_lo = wasm_u32x4_extend_low_u16x8(va);
+                    v128_t va_hi = wasm_u32x4_extend_high_u16x8(va);
+                    v128_t nz_lo = wasm_u32x4_extend_low_u16x8(nz16);
+                    v128_t nz_hi = wasm_u32x4_extend_high_u16x8(nz16);
+
+                    v128_t acc_abs_lo = wasm_v128_load(pos_nzabs + i);
+                    v128_t acc_abs_hi = wasm_v128_load(pos_nzabs + i + 4);
+                    v128_t acc_cnt_lo = wasm_v128_load(pos_nzcnt + i);
+                    v128_t acc_cnt_hi = wasm_v128_load(pos_nzcnt + i + 4);
+
+                    wasm_v128_store(pos_nzabs + i, wasm_i32x4_add(acc_abs_lo, va_lo));
+                    wasm_v128_store(pos_nzabs + i + 4, wasm_i32x4_add(acc_abs_hi, va_hi));
+                    wasm_v128_store(pos_nzcnt + i, wasm_i32x4_add(acc_cnt_lo, nz_lo));
+                    wasm_v128_store(pos_nzcnt + i + 4, wasm_i32x4_add(acc_cnt_hi, nz_hi));
                 }
             }
 #else
-            uint64_t any = 0;
-            for (int i = 0; i < 64; i += 4) {
-                uint64_t w;
-                memcpy(&w, blk + i, sizeof(w));
-                any |= w;
-            }
-            if (any == 0u) continue;
-            for (int i = 0; i < 64; i += 4) {
-                uint64_t w;
-                memcpy(&w, blk + i, sizeof(w));
-                if (w == 0u) continue;
-                for (int j = 0; j < 4; ++j) {
-                    int16_t v = blk[i + j];
-                    if (v != 0) {
-                        int bd = BAND_OF_NAT[i + j];
-                        b_nzcnt[bd] += 1;
-                        b_nz_abs[bd] += (v < 0) ? -(int64_t)v : (int64_t)v;
-                    }
+            for (int32_t b = 0; b < chunk; ++b) {
+                const int16_t *blk = ch_base + (size_t)(b_start + b) * 64u;
+                for (int i = 0; i < 64; ++i) {
+                    int16_t v = blk[i];
+                    int32_t av = (v < 0) ? -(int32_t)v : (int32_t)v;
+                    pos_nzcnt[i] += (uint32_t)(v != 0);
+                    pos_nzabs[i] += (uint32_t)av;
                 }
             }
 #endif
+            for (int i = 0; i < 64; ++i) {
+                int bd = (int)BAND_OF_NAT[i];
+                b_nzcnt[bd] += (int64_t)pos_nzcnt[i];
+                b_nz_abs[bd] += (int64_t)pos_nzabs[i];
+            }
+            b_start += chunk;
         }
         nmr_finalize_channel_alphas(b_nzcnt, b_nz_abs, out_alphas + (size_t)k * (size_t)N_BANDS);
     }
