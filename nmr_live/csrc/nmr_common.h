@@ -202,6 +202,27 @@ extern NMR_API int32_t rans_decode_blocks(
 /* Shared internal 1D forward 8x8 DCT helper (defined in dct_rdoq.c). */
 #if !defined(NMR_DECODER_ONLY)
 extern void dct8_1d_fwd(const float x[8], float y[8]);
+
+static inline void dct8_1d_fwd_inline(const float x[8], float y[8]) {
+    const float s0 = x[0] + x[7];
+    const float s1 = x[1] + x[6];
+    const float s2 = x[2] + x[5];
+    const float s3 = x[3] + x[4];
+    const float d0 = x[0] - x[7];
+    const float d1 = x[1] - x[6];
+    const float d2 = x[2] - x[5];
+    const float d3 = x[3] - x[4];
+
+    y[0] = s_d8[0][0] * (s0 + s1 + s2 + s3);
+    y[2] = s_d8[2][0] * s0 + s_d8[2][1] * s1 + s_d8[2][2] * s2 + s_d8[2][3] * s3;
+    y[4] = s_d8[4][0] * s0 + s_d8[4][1] * s1 + s_d8[4][2] * s2 + s_d8[4][3] * s3;
+    y[6] = s_d8[6][0] * s0 + s_d8[6][1] * s1 + s_d8[6][2] * s2 + s_d8[6][3] * s3;
+
+    y[1] = s_d8[1][0] * d0 + s_d8[1][1] * d1 + s_d8[1][2] * d2 + s_d8[1][3] * d3;
+    y[3] = s_d8[3][0] * d0 + s_d8[3][1] * d1 + s_d8[3][2] * d2 + s_d8[3][3] * d3;
+    y[5] = s_d8[5][0] * d0 + s_d8[5][1] * d1 + s_d8[5][2] * d2 + s_d8[5][3] * d3;
+    y[7] = s_d8[7][0] * d0 + s_d8[7][1] * d1 + s_d8[7][2] * d2 + s_d8[7][3] * d3;
+}
 extern NMR_API int32_t rans_rdoq_prune_blocks_ex(
     const float *blks,
     int16_t *q_blocks,

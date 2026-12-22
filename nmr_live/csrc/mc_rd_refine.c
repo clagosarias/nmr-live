@@ -9,6 +9,88 @@
  * quadrant diamond, and OBMC-aware 8x8 vs 4x4 split decision).
  * ========================================================================= */
 
+#if defined(__AVX2__)
+static inline float mc_hsum256_ps(__m256 v) {
+    __m128 lo = _mm256_castps256_ps128(v);
+    __m128 hi = _mm256_extractf128_ps(v, 1);
+    __m128 sum = _mm_add_ps(lo, hi);
+    __m128 shuf = _mm_movehdup_ps(sum);
+    sum = _mm_add_ps(sum, shuf);
+    shuf = _mm_movehl_ps(shuf, sum);
+    sum = _mm_add_ss(sum, shuf);
+    return _mm_cvtss_f32(sum);
+}
+
+static inline int32_t mc_hsum256_epi32(__m256i v) {
+    __m128i lo = _mm256_castsi256_si128(v);
+    __m128i hi = _mm256_extracti128_si256(v, 1);
+    __m128i sum = _mm_add_epi32(lo, hi);
+    __m128i shuf = _mm_shuffle_epi32(sum, _MM_SHUFFLE(1, 0, 3, 2));
+    sum = _mm_add_epi32(sum, shuf);
+    shuf = _mm_shuffle_epi32(sum, _MM_SHUFFLE(2, 3, 0, 1));
+    sum = _mm_add_epi32(sum, shuf);
+    return _mm_cvtsi128_si32(sum);
+}
+
+static inline void mc_ac_quant_accum_avx2(
+    __m256 vx,
+    __m256 vsign_mask,
+    __m256 vthresh,
+    __m256 vinv_step,
+    __m256 vone,
+    __m256 vmax_q,
+    __m256 v015,
+    __m256 vstep_t,
+    __m256 *vdist_acc,
+    __m256i *vnnz_acc,
+    __m256i *vl1_acc
+) {
+    __m256 vax = _mm256_andnot_ps(vsign_mask, vx);
+    __m256 vmask = _mm256_cmp_ps(vax, vthresh, _CMP_GE_OQ);
+    __m256 vqf = _mm256_add_ps(
+        _mm256_floor_ps(_mm256_mul_ps(_mm256_sub_ps(vax, vthresh), vinv_step)),
+        vone
+    );
+    vqf = _mm256_min_ps(vqf, vmax_q);
+    __m256 vqf_m = _mm256_and_ps(vmask, vqf);
+    __m256i vqi = _mm256_cvttps_epi32(vqf_m);
+    *vl1_acc = _mm256_add_epi32(*vl1_acc, vqi);
+    *vnnz_acc = _mm256_sub_epi32(*vnnz_acc, _mm256_castps_si256(vmask));
+    __m256 vrec_mag = _mm256_mul_ps(_mm256_sub_ps(vqf, v015), vstep_t);
+    __m256 verr = _mm256_blendv_ps(vx, _mm256_sub_ps(vax, vrec_mag), vmask);
+    *vdist_acc = _mm256_add_ps(*vdist_acc, _mm256_mul_ps(verr, verr));
+}
+#elif defined(__ARM_NEON) && defined(__aarch64__)
+static inline void mc_ac_quant_accum_neon(
+    float32x4_t vx,
+    float32x4_t vthresh,
+    float32x4_t vinv_step,
+    float32x4_t vone,
+    float32x4_t vmax_q,
+    float32x4_t v015,
+    float32x4_t vstep_t,
+    float32x4_t vzero,
+    float32x4_t *vdist_acc,
+    int32x4_t *vnnz_acc,
+    int32x4_t *vl1_acc
+) {
+    float32x4_t vax = vabsq_f32(vx);
+    uint32x4_t vmask = vcgeq_f32(vax, vthresh);
+    float32x4_t vqf = vaddq_f32(
+        vrndmq_f32(vmulq_f32(vsubq_f32(vax, vthresh), vinv_step)),
+        vone
+    );
+    vqf = vminq_f32(vqf, vmax_q);
+    float32x4_t vqf_m = vbslq_f32(vmask, vqf, vzero);
+    int32x4_t vqi = vcvtq_s32_f32(vqf_m);
+    *vl1_acc = vaddq_s32(*vl1_acc, vqi);
+    *vnnz_acc = vsubq_s32(*vnnz_acc, vreinterpretq_s32_u32(vmask));
+    float32x4_t vrec_mag = vmulq_f32(vsubq_f32(vqf, v015), vstep_t);
+    float32x4_t verr = vbslq_f32(vmask, vsubq_f32(vax, vrec_mag), vx);
+    *vdist_acc = vaddq_f32(*vdist_acc, vmulq_f32(verr, verr));
+}
+#endif
+
 static inline void mc_dct8_rd_accum_cols(
     float tmp[8][8],
     float step_t,
@@ -22,13 +104,280 @@ static inline void mc_dct8_rd_accum_cols(
     int32_t nnz = *nnz_acc;
     int32_t l1 = *l1_acc;
 
+#if defined(__AVX2__)
+    __m256 r0 = _mm256_loadu_ps(tmp[0]);
+    __m256 r1 = _mm256_loadu_ps(tmp[1]);
+    __m256 r2 = _mm256_loadu_ps(tmp[2]);
+    __m256 r3 = _mm256_loadu_ps(tmp[3]);
+    __m256 r4 = _mm256_loadu_ps(tmp[4]);
+    __m256 r5 = _mm256_loadu_ps(tmp[5]);
+    __m256 r6 = _mm256_loadu_ps(tmp[6]);
+    __m256 r7 = _mm256_loadu_ps(tmp[7]);
+
+    __m256 s0 = _mm256_add_ps(r0, r7);
+    __m256 s1 = _mm256_add_ps(r1, r6);
+    __m256 s2 = _mm256_add_ps(r2, r5);
+    __m256 s3 = _mm256_add_ps(r3, r4);
+    __m256 d0 = _mm256_sub_ps(r0, r7);
+    __m256 d1 = _mm256_sub_ps(r1, r6);
+    __m256 d2 = _mm256_sub_ps(r2, r5);
+    __m256 d3 = _mm256_sub_ps(r3, r4);
+
+    __m256 c0 = _mm256_mul_ps(
+        _mm256_set1_ps(s_d8[0][0]),
+        _mm256_add_ps(_mm256_add_ps(_mm256_add_ps(s0, s1), s2), s3)
+    );
+    __m256 c2 = _mm256_add_ps(
+        _mm256_add_ps(
+            _mm256_add_ps(
+                _mm256_mul_ps(_mm256_set1_ps(s_d8[2][0]), s0),
+                _mm256_mul_ps(_mm256_set1_ps(s_d8[2][1]), s1)
+            ),
+            _mm256_mul_ps(_mm256_set1_ps(s_d8[2][2]), s2)
+        ),
+        _mm256_mul_ps(_mm256_set1_ps(s_d8[2][3]), s3)
+    );
+    __m256 c4 = _mm256_add_ps(
+        _mm256_add_ps(
+            _mm256_add_ps(
+                _mm256_mul_ps(_mm256_set1_ps(s_d8[4][0]), s0),
+                _mm256_mul_ps(_mm256_set1_ps(s_d8[4][1]), s1)
+            ),
+            _mm256_mul_ps(_mm256_set1_ps(s_d8[4][2]), s2)
+        ),
+        _mm256_mul_ps(_mm256_set1_ps(s_d8[4][3]), s3)
+    );
+    __m256 c6 = _mm256_add_ps(
+        _mm256_add_ps(
+            _mm256_add_ps(
+                _mm256_mul_ps(_mm256_set1_ps(s_d8[6][0]), s0),
+                _mm256_mul_ps(_mm256_set1_ps(s_d8[6][1]), s1)
+            ),
+            _mm256_mul_ps(_mm256_set1_ps(s_d8[6][2]), s2)
+        ),
+        _mm256_mul_ps(_mm256_set1_ps(s_d8[6][3]), s3)
+    );
+
+    __m256 c1 = _mm256_add_ps(
+        _mm256_add_ps(
+            _mm256_add_ps(
+                _mm256_mul_ps(_mm256_set1_ps(s_d8[1][0]), d0),
+                _mm256_mul_ps(_mm256_set1_ps(s_d8[1][1]), d1)
+            ),
+            _mm256_mul_ps(_mm256_set1_ps(s_d8[1][2]), d2)
+        ),
+        _mm256_mul_ps(_mm256_set1_ps(s_d8[1][3]), d3)
+    );
+    __m256 c3 = _mm256_add_ps(
+        _mm256_add_ps(
+            _mm256_add_ps(
+                _mm256_mul_ps(_mm256_set1_ps(s_d8[3][0]), d0),
+                _mm256_mul_ps(_mm256_set1_ps(s_d8[3][1]), d1)
+            ),
+            _mm256_mul_ps(_mm256_set1_ps(s_d8[3][2]), d2)
+        ),
+        _mm256_mul_ps(_mm256_set1_ps(s_d8[3][3]), d3)
+    );
+    __m256 c5 = _mm256_add_ps(
+        _mm256_add_ps(
+            _mm256_add_ps(
+                _mm256_mul_ps(_mm256_set1_ps(s_d8[5][0]), d0),
+                _mm256_mul_ps(_mm256_set1_ps(s_d8[5][1]), d1)
+            ),
+            _mm256_mul_ps(_mm256_set1_ps(s_d8[5][2]), d2)
+        ),
+        _mm256_mul_ps(_mm256_set1_ps(s_d8[5][3]), d3)
+    );
+    __m256 c7 = _mm256_add_ps(
+        _mm256_add_ps(
+            _mm256_add_ps(
+                _mm256_mul_ps(_mm256_set1_ps(s_d8[7][0]), d0),
+                _mm256_mul_ps(_mm256_set1_ps(s_d8[7][1]), d1)
+            ),
+            _mm256_mul_ps(_mm256_set1_ps(s_d8[7][2]), d2)
+        ),
+        _mm256_mul_ps(_mm256_set1_ps(s_d8[7][3]), d3)
+    );
+
+    /* Exact scalar DC quantization for lane (0, 0). */
+    float x_dc = _mm_cvtss_f32(_mm256_castps256_ps128(c0));
+    int16_t q_dc = clamp_i16_sym(nearbyintf(x_dc * inv_step));
+    float rec_dc = (float)q_dc * step_t;
+    float err_dc = x_dc - rec_dc;
+    dist += err_dc * err_dc;
+    if (q_dc != 0) {
+        nnz += 1;
+        l1 += (q_dc > 0) ? (int32_t)q_dc : -(int32_t)q_dc;
+    }
+    c0 = _mm256_blend_ps(c0, _mm256_setzero_ps(), 1);
+
+    const __m256 vsign_mask = _mm256_set1_ps(-0.0f);
+    const __m256 vthresh = _mm256_set1_ps(thresh);
+    const __m256 vinv_step = _mm256_set1_ps(inv_step);
+    const __m256 vone = _mm256_set1_ps(1.0f);
+    const __m256 vmax_q = _mm256_set1_ps(32767.0f);
+    const __m256 v015 = _mm256_set1_ps(0.15f);
+    const __m256 vstep_t = _mm256_set1_ps(step_t);
+
+    __m256 vdist = _mm256_setzero_ps();
+    __m256i vnnz = _mm256_setzero_si256();
+    __m256i vl1 = _mm256_setzero_si256();
+
+    mc_ac_quant_accum_avx2(c0, vsign_mask, vthresh, vinv_step, vone, vmax_q, v015, vstep_t, &vdist, &vnnz, &vl1);
+    mc_ac_quant_accum_avx2(c1, vsign_mask, vthresh, vinv_step, vone, vmax_q, v015, vstep_t, &vdist, &vnnz, &vl1);
+    mc_ac_quant_accum_avx2(c2, vsign_mask, vthresh, vinv_step, vone, vmax_q, v015, vstep_t, &vdist, &vnnz, &vl1);
+    mc_ac_quant_accum_avx2(c3, vsign_mask, vthresh, vinv_step, vone, vmax_q, v015, vstep_t, &vdist, &vnnz, &vl1);
+    mc_ac_quant_accum_avx2(c4, vsign_mask, vthresh, vinv_step, vone, vmax_q, v015, vstep_t, &vdist, &vnnz, &vl1);
+    mc_ac_quant_accum_avx2(c5, vsign_mask, vthresh, vinv_step, vone, vmax_q, v015, vstep_t, &vdist, &vnnz, &vl1);
+    mc_ac_quant_accum_avx2(c6, vsign_mask, vthresh, vinv_step, vone, vmax_q, v015, vstep_t, &vdist, &vnnz, &vl1);
+    mc_ac_quant_accum_avx2(c7, vsign_mask, vthresh, vinv_step, vone, vmax_q, v015, vstep_t, &vdist, &vnnz, &vl1);
+
+    dist += mc_hsum256_ps(vdist);
+    nnz += mc_hsum256_epi32(vnnz);
+    l1 += mc_hsum256_epi32(vl1);
+#elif defined(__ARM_NEON) && defined(__aarch64__)
+    const float32x4_t vthresh = vdupq_n_f32(thresh);
+    const float32x4_t vinv_step = vdupq_n_f32(inv_step);
+    const float32x4_t vone = vdupq_n_f32(1.0f);
+    const float32x4_t vmax_q = vdupq_n_f32(32767.0f);
+    const float32x4_t v015 = vdupq_n_f32(0.15f);
+    const float32x4_t vstep_t = vdupq_n_f32(step_t);
+    const float32x4_t vzero = vdupq_n_f32(0.0f);
+
+    float32x4_t vdist = vzero;
+    int32x4_t vnnz = vdupq_n_s32(0);
+    int32x4_t vl1 = vdupq_n_s32(0);
+
+    for (int half = 0; half < 2; ++half) {
+        const int off = half * 4;
+        float32x4_t r0 = vld1q_f32(&tmp[0][off]);
+        float32x4_t r1 = vld1q_f32(&tmp[1][off]);
+        float32x4_t r2 = vld1q_f32(&tmp[2][off]);
+        float32x4_t r3 = vld1q_f32(&tmp[3][off]);
+        float32x4_t r4 = vld1q_f32(&tmp[4][off]);
+        float32x4_t r5 = vld1q_f32(&tmp[5][off]);
+        float32x4_t r6 = vld1q_f32(&tmp[6][off]);
+        float32x4_t r7 = vld1q_f32(&tmp[7][off]);
+
+        float32x4_t s0 = vaddq_f32(r0, r7);
+        float32x4_t s1 = vaddq_f32(r1, r6);
+        float32x4_t s2 = vaddq_f32(r2, r5);
+        float32x4_t s3 = vaddq_f32(r3, r4);
+        float32x4_t d0 = vsubq_f32(r0, r7);
+        float32x4_t d1 = vsubq_f32(r1, r6);
+        float32x4_t d2 = vsubq_f32(r2, r5);
+        float32x4_t d3 = vsubq_f32(r3, r4);
+
+        float32x4_t c0 = vmulq_f32(
+            vdupq_n_f32(s_d8[0][0]),
+            vaddq_f32(vaddq_f32(vaddq_f32(s0, s1), s2), s3)
+        );
+        float32x4_t c2 = vaddq_f32(
+            vaddq_f32(
+                vaddq_f32(
+                    vmulq_f32(vdupq_n_f32(s_d8[2][0]), s0),
+                    vmulq_f32(vdupq_n_f32(s_d8[2][1]), s1)
+                ),
+                vmulq_f32(vdupq_n_f32(s_d8[2][2]), s2)
+            ),
+            vmulq_f32(vdupq_n_f32(s_d8[2][3]), s3)
+        );
+        float32x4_t c4 = vaddq_f32(
+            vaddq_f32(
+                vaddq_f32(
+                    vmulq_f32(vdupq_n_f32(s_d8[4][0]), s0),
+                    vmulq_f32(vdupq_n_f32(s_d8[4][1]), s1)
+                ),
+                vmulq_f32(vdupq_n_f32(s_d8[4][2]), s2)
+            ),
+            vmulq_f32(vdupq_n_f32(s_d8[4][3]), s3)
+        );
+        float32x4_t c6 = vaddq_f32(
+            vaddq_f32(
+                vaddq_f32(
+                    vmulq_f32(vdupq_n_f32(s_d8[6][0]), s0),
+                    vmulq_f32(vdupq_n_f32(s_d8[6][1]), s1)
+                ),
+                vmulq_f32(vdupq_n_f32(s_d8[6][2]), s2)
+            ),
+            vmulq_f32(vdupq_n_f32(s_d8[6][3]), s3)
+        );
+
+        float32x4_t c1 = vaddq_f32(
+            vaddq_f32(
+                vaddq_f32(
+                    vmulq_f32(vdupq_n_f32(s_d8[1][0]), d0),
+                    vmulq_f32(vdupq_n_f32(s_d8[1][1]), d1)
+                ),
+                vmulq_f32(vdupq_n_f32(s_d8[1][2]), d2)
+            ),
+            vmulq_f32(vdupq_n_f32(s_d8[1][3]), d3)
+        );
+        float32x4_t c3 = vaddq_f32(
+            vaddq_f32(
+                vaddq_f32(
+                    vmulq_f32(vdupq_n_f32(s_d8[3][0]), d0),
+                    vmulq_f32(vdupq_n_f32(s_d8[3][1]), d1)
+                ),
+                vmulq_f32(vdupq_n_f32(s_d8[3][2]), d2)
+            ),
+            vmulq_f32(vdupq_n_f32(s_d8[3][3]), d3)
+        );
+        float32x4_t c5 = vaddq_f32(
+            vaddq_f32(
+                vaddq_f32(
+                    vmulq_f32(vdupq_n_f32(s_d8[5][0]), d0),
+                    vmulq_f32(vdupq_n_f32(s_d8[5][1]), d1)
+                ),
+                vmulq_f32(vdupq_n_f32(s_d8[5][2]), d2)
+            ),
+            vmulq_f32(vdupq_n_f32(s_d8[5][3]), d3)
+        );
+        float32x4_t c7 = vaddq_f32(
+            vaddq_f32(
+                vaddq_f32(
+                    vmulq_f32(vdupq_n_f32(s_d8[7][0]), d0),
+                    vmulq_f32(vdupq_n_f32(s_d8[7][1]), d1)
+                ),
+                vmulq_f32(vdupq_n_f32(s_d8[7][2]), d2)
+            ),
+            vmulq_f32(vdupq_n_f32(s_d8[7][3]), d3)
+        );
+
+        if (half == 0) {
+            float x_dc = vgetq_lane_f32(c0, 0);
+            int16_t q_dc = clamp_i16_sym(nearbyintf(x_dc * inv_step));
+            float rec_dc = (float)q_dc * step_t;
+            float err_dc = x_dc - rec_dc;
+            dist += err_dc * err_dc;
+            if (q_dc != 0) {
+                nnz += 1;
+                l1 += (q_dc > 0) ? (int32_t)q_dc : -(int32_t)q_dc;
+            }
+            c0 = vsetq_lane_f32(0.0f, c0, 0);
+        }
+
+        mc_ac_quant_accum_neon(c0, vthresh, vinv_step, vone, vmax_q, v015, vstep_t, vzero, &vdist, &vnnz, &vl1);
+        mc_ac_quant_accum_neon(c1, vthresh, vinv_step, vone, vmax_q, v015, vstep_t, vzero, &vdist, &vnnz, &vl1);
+        mc_ac_quant_accum_neon(c2, vthresh, vinv_step, vone, vmax_q, v015, vstep_t, vzero, &vdist, &vnnz, &vl1);
+        mc_ac_quant_accum_neon(c3, vthresh, vinv_step, vone, vmax_q, v015, vstep_t, vzero, &vdist, &vnnz, &vl1);
+        mc_ac_quant_accum_neon(c4, vthresh, vinv_step, vone, vmax_q, v015, vstep_t, vzero, &vdist, &vnnz, &vl1);
+        mc_ac_quant_accum_neon(c5, vthresh, vinv_step, vone, vmax_q, v015, vstep_t, vzero, &vdist, &vnnz, &vl1);
+        mc_ac_quant_accum_neon(c6, vthresh, vinv_step, vone, vmax_q, v015, vstep_t, vzero, &vdist, &vnnz, &vl1);
+        mc_ac_quant_accum_neon(c7, vthresh, vinv_step, vone, vmax_q, v015, vstep_t, vzero, &vdist, &vnnz, &vl1);
+    }
+
+    dist += vaddvq_f32(vdist);
+    nnz += vaddvq_s32(vnnz);
+    l1 += vaddvq_s32(vl1);
+#else
     for (int col = 0; col < 8; ++col) {
         float col_in[8];
         float col_out[8];
         for (int r = 0; r < 8; ++r) {
             col_in[r] = tmp[r][col];
         }
-        dct8_1d_fwd(col_in, col_out);
+        dct8_1d_fwd_inline(col_in, col_out);
 
         int r_start = 0;
         if (col == 0) {
@@ -60,6 +409,7 @@ static inline void mc_dct8_rd_accum_cols(
             }
         }
     }
+#endif
 
     *dist_acc = dist;
     *nnz_acc = nnz;
@@ -77,7 +427,7 @@ static inline void mc_dct8_rd_accum_block(
 ) {
     float tmp[8][8];
     for (int r = 0; r < 8; ++r) {
-        dct8_1d_fwd(res + (size_t)r * 8, tmp[r]);
+        dct8_1d_fwd_inline(res + (size_t)r * 8, tmp[r]);
     }
     mc_dct8_rd_accum_cols(tmp, step_t, inv_step, thresh, dist_acc, nnz_acc, l1_acc);
 }
@@ -96,21 +446,113 @@ static float mc_dct8_rd_cost_block_8x8(
     float step_t,
     float inv_step,
     float thresh,
-    float lam_rdoq
+    float lam_rdoq,
+    float base_pen,
+    float best_limit,
+    float (*out_res)[8][8],
+    float (*out_tmp)[8][8]
 ) {
     const int32_t shift = (subpel_scale == 4) ? 2 : 1;
     const int32_t mask = subpel_scale - 1;
     const float inv_scale = (subpel_scale == 4) ? 0.25f : 0.5f;
-    const int32_t max_sy = subpel_scale * h - 1;
-    const int32_t max_sx = subpel_scale * w - 1;
     const size_t plane_sz = (size_t)h * (size_t)w;
 
+    const int32_t by0 = gi * 8;
+    const int32_t bx0 = gj * 8;
+    const int32_t sy_base = subpel_scale * by0 + mvy;
+    const int32_t sx_base = subpel_scale * bx0 + mvx;
+
+    int interior = 0;
+    int32_t iy0_base = 0;
+    int32_t ix0_base = 0;
+    if (by0 + 8 <= h && bx0 + 8 <= w && sy_base >= 0 && sx_base >= 0) {
+        iy0_base = sy_base >> shift;
+        ix0_base = sx_base >> shift;
+        if (iy0_base + 8 < h && ix0_base + 8 < w) {
+            interior = 1;
+        }
+    }
+
+    float dist = 0.0f;
+    int32_t nnz = 0;
+    int32_t l1 = 0;
+    float local_res[8][8];
+    float local_tmp[8][8];
+
+    if (interior) {
+        const float wy1_c = inv_scale * (float)(sy_base & mask);
+        const float wy0_c = 1.0f - wy1_c;
+        const float wx1_c = inv_scale * (float)(sx_base & mask);
+        const float wx0_c = 1.0f - wx1_c;
+#if defined(__AVX2__)
+        const __m256 vwy0 = _mm256_set1_ps(wy0_c);
+        const __m256 vwy1 = _mm256_set1_ps(wy1_c);
+        const __m256 vwx0 = _mm256_set1_ps(wx0_c);
+        const __m256 vwx1 = _mm256_set1_ps(wx1_c);
+#elif defined(__ARM_NEON) && defined(__aarch64__)
+        const float32x4_t vwy0 = vdupq_n_f32(wy0_c);
+        const float32x4_t vwy1 = vdupq_n_f32(wy1_c);
+        const float32x4_t vwx0 = vdupq_n_f32(wx0_c);
+        const float32x4_t vwx1 = vdupq_n_f32(wx1_c);
+#endif
+        const size_t cur_base_off = (size_t)by0 * (size_t)w + (size_t)bx0;
+        const size_t prev_base_off = (size_t)iy0_base * (size_t)w + (size_t)ix0_base;
+
+        for (int32_t ch = 0; ch < c; ++ch) {
+            float (*res)[8] = out_res ? out_res[ch] : local_res;
+            float (*tmp)[8] = out_tmp ? out_tmp[ch] : local_tmp;
+            const float *cur_row = cur_chw + (size_t)ch * plane_sz + cur_base_off;
+            const float *prev_row0 = prev_chw + (size_t)ch * plane_sz + prev_base_off;
+            for (int r = 0; r < 8; ++r) {
+                const float *prev_row1 = prev_row0 + (size_t)w;
+#if defined(__AVX2__)
+                __m256 c_v = _mm256_loadu_ps(cur_row);
+                __m256 p00 = _mm256_loadu_ps(prev_row0);
+                __m256 p01 = _mm256_loadu_ps(prev_row0 + 1);
+                __m256 p10 = _mm256_loadu_ps(prev_row1);
+                __m256 p11 = _mm256_loadu_ps(prev_row1 + 1);
+                __m256 top = _mm256_add_ps(_mm256_mul_ps(vwx0, p00), _mm256_mul_ps(vwx1, p01));
+                __m256 bot = _mm256_add_ps(_mm256_mul_ps(vwx0, p10), _mm256_mul_ps(vwx1, p11));
+                __m256 pred = _mm256_add_ps(_mm256_mul_ps(vwy0, top), _mm256_mul_ps(vwy1, bot));
+                _mm256_storeu_ps(res[r], _mm256_sub_ps(c_v, pred));
+#elif defined(__ARM_NEON) && defined(__aarch64__)
+                for (int off = 0; off < 8; off += 4) {
+                    float32x4_t c_v = vld1q_f32(cur_row + off);
+                    float32x4_t p00 = vld1q_f32(prev_row0 + off);
+                    float32x4_t p01 = vld1q_f32(prev_row0 + off + 1);
+                    float32x4_t p10 = vld1q_f32(prev_row1 + off);
+                    float32x4_t p11 = vld1q_f32(prev_row1 + off + 1);
+                    float32x4_t top = vaddq_f32(vmulq_f32(vwx0, p00), vmulq_f32(vwx1, p01));
+                    float32x4_t bot = vaddq_f32(vmulq_f32(vwx0, p10), vmulq_f32(vwx1, p11));
+                    float32x4_t pred = vaddq_f32(vmulq_f32(vwy0, top), vmulq_f32(vwy1, bot));
+                    vst1q_f32(&res[r][off], vsubq_f32(c_v, pred));
+                }
+#else
+                for (int col = 0; col < 8; ++col) {
+                    float top = wx0_c * prev_row0[col] + wx1_c * prev_row0[col + 1];
+                    float bot = wx0_c * prev_row1[col] + wx1_c * prev_row1[col + 1];
+                    res[r][col] = cur_row[col] - (wy0_c * top + wy1_c * bot);
+                }
+#endif
+                dct8_1d_fwd_inline(res[r], tmp[r]);
+                cur_row += (size_t)w;
+                prev_row0 = prev_row1;
+            }
+            mc_dct8_rd_accum_cols(tmp, step_t, inv_step, thresh, &dist, &nnz, &l1);
+            float partial = dist + lam_rdoq * ((float)nnz * 2.2f + (float)l1 * 1.1f);
+            if (partial + base_pen >= best_limit) {
+                return partial;
+            }
+        }
+        return dist + lam_rdoq * ((float)nnz * 2.2f + (float)l1 * 1.1f);
+    }
+
+    const int32_t max_sy = subpel_scale * h - 1;
+    const int32_t max_sx = subpel_scale * w - 1;
     int32_t py[8], px[8];
     int32_t y0[8], y1[8], x0[8], x1[8];
     float wy0[8], wy1[8], wx0[8], wx1[8];
 
-    const int32_t by0 = gi * 8;
-    const int32_t bx0 = gj * 8;
     for (int r = 0; r < 8; ++r) {
         int32_t y = by0 + r;
         if (y >= h) y = h - 1;
@@ -136,12 +578,9 @@ static float mc_dct8_rd_cost_block_8x8(
         wx0[col] = 1.0f - wx1[col];
     }
 
-    float dist = 0.0f;
-    int32_t nnz = 0;
-    int32_t l1 = 0;
-    float res[8][8];
-
     for (int32_t ch = 0; ch < c; ++ch) {
+        float (*res)[8] = out_res ? out_res[ch] : local_res;
+        float (*tmp)[8] = out_tmp ? out_tmp[ch] : local_tmp;
         const float *prev_p = prev_chw + (size_t)ch * plane_sz;
         const float *cur_p = cur_chw + (size_t)ch * plane_sz;
         for (int r = 0; r < 8; ++r) {
@@ -155,8 +594,13 @@ static float mc_dct8_rd_cost_block_8x8(
                 float bot = wx0[col] * prow1[x0[col]] + wx1[col] * prow1[x1[col]];
                 res[r][col] = crow[px[col]] - (rwy0 * top + rwy1 * bot);
             }
+            dct8_1d_fwd_inline(res[r], tmp[r]);
         }
-        mc_dct8_rd_accum_block(&res[0][0], step_t, inv_step, thresh, &dist, &nnz, &l1);
+        mc_dct8_rd_accum_cols(tmp, step_t, inv_step, thresh, &dist, &nnz, &l1);
+        float partial = dist + lam_rdoq * ((float)nnz * 2.2f + (float)l1 * 1.1f);
+        if (partial + base_pen >= best_limit) {
+            return partial;
+        }
     }
 
     return dist + lam_rdoq * ((float)nnz * 2.2f + (float)l1 * 1.1f);
@@ -331,7 +775,7 @@ static inline void mc_bilinear_update_quadrant_row(
         float bot = cwx0[ci] * p1[cx0[ci]] + cwx1[ci] * p1[cx1[ci]];
         res_row[col] = crow[px[col]] - (rwy0 * top + rwy1 * bot);
     }
-    dct8_1d_fwd(res_row, dct_row);
+    dct8_1d_fwd_inline(res_row, dct_row);
 }
 
 static float mc_dct8_rd_cost_block_4x4(
@@ -348,7 +792,9 @@ static float mc_dct8_rd_cost_block_4x4(
     float step_t,
     float inv_step,
     float thresh,
-    float lam_rdoq
+    float lam_rdoq,
+    float base_pen,
+    float best_limit
 ) {
     const size_t plane_sz = (size_t)h * (size_t)w;
     mc_bilinear_4x4_tables_t tbl;
@@ -366,6 +812,10 @@ static float mc_dct8_rd_cost_block_4x4(
         const float *cur_p = cur_chw + (size_t)ch * plane_sz;
         mc_bilinear_residual_block_4x4(prev_p, cur_p, w, &tbl, res);
         mc_dct8_rd_accum_block(&res[0][0], step_t, inv_step, thresh, &dist, &nnz, &l1);
+        float partial = dist + lam_rdoq * ((float)nnz * 2.2f + (float)l1 * 1.1f);
+        if (partial + base_pen >= best_limit) {
+            return partial;
+        }
     }
 
     return dist + lam_rdoq * ((float)nnz * 2.2f + (float)l1 * 1.1f);
@@ -389,7 +839,11 @@ static void mc_refine_quadrants_cached(
     float thresh,
     float lam_rdoq,
     int32_t q_dy[4],
-    int32_t q_dx[4]
+    int32_t q_dx[4],
+    float (*base_res)[8][8],
+    float (*base_tmp)[8][8],
+    int has_cached_base,
+    float cached_base_cost
 ) {
     static const int32_t diamond_dy[4] = {-1, 1, 0, 0};
     static const int32_t diamond_dx[4] = {0, 0, -1, 1};
@@ -403,34 +857,47 @@ static void mc_refine_quadrants_cached(
     const int32_t by0 = gi * 8;
     const int32_t bx0 = gj * 8;
 
-    int32_t q_mvy[4], q_mvx[4];
-    for (int q = 0; q < 4; ++q) {
-        q_mvy[q] = ny + q_dy[q];
-        q_mvx[q] = nx + q_dx[q];
-    }
-
     mc_bilinear_4x4_tables_t tbl;
-    mc_bilinear_build_4x4_tables(
-        by0, bx0, h, w, q_mvy, q_mvx, subpel_scale, &tbl
-    );
+    float cur_c4;
 
-    /* Precompute initial 8x8 residuals and row-DCTs across all C channels on stack */
-    float base_res[MC_REFINE_CACHE_MAX_C][8][8];
-    float base_tmp[MC_REFINE_CACHE_MAX_C][8][8];
-
-    float dist = 0.0f;
-    int32_t nnz = 0;
-    int32_t l1 = 0;
-    for (int32_t ch = 0; ch < c; ++ch) {
-        const float *prev_p = prev_chw + (size_t)ch * plane_sz;
-        const float *cur_p = cur_chw + (size_t)ch * plane_sz;
-        mc_bilinear_residual_block_4x4(prev_p, cur_p, w, &tbl, base_res[ch]);
+    if (has_cached_base) {
         for (int r = 0; r < 8; ++r) {
-            dct8_1d_fwd(base_res[ch][r], base_tmp[ch][r]);
+            int32_t y = by0 + r;
+            if (y >= h) y = h - 1;
+            tbl.py[r] = y;
+            tbl.qy_arr[r] = (y - by0) >> 2;
         }
-        mc_dct8_rd_accum_cols(base_tmp[ch], step_t, inv_step, thresh, &dist, &nnz, &l1);
+        for (int col = 0; col < 8; ++col) {
+            int32_t x = bx0 + col;
+            if (x >= w) x = w - 1;
+            tbl.px[col] = x;
+            tbl.qx_arr[col] = (x - bx0) >> 2;
+        }
+        cur_c4 = cached_base_cost;
+    } else {
+        int32_t q_mvy[4], q_mvx[4];
+        for (int q = 0; q < 4; ++q) {
+            q_mvy[q] = ny + q_dy[q];
+            q_mvx[q] = nx + q_dx[q];
+        }
+        mc_bilinear_build_4x4_tables(
+            by0, bx0, h, w, q_mvy, q_mvx, subpel_scale, &tbl
+        );
+
+        float dist = 0.0f;
+        int32_t nnz = 0;
+        int32_t l1 = 0;
+        for (int32_t ch = 0; ch < c; ++ch) {
+            const float *prev_p = prev_chw + (size_t)ch * plane_sz;
+            const float *cur_p = cur_chw + (size_t)ch * plane_sz;
+            mc_bilinear_residual_block_4x4(prev_p, cur_p, w, &tbl, base_res[ch]);
+            for (int r = 0; r < 8; ++r) {
+                dct8_1d_fwd_inline(base_res[ch][r], base_tmp[ch][r]);
+            }
+            mc_dct8_rd_accum_cols(base_tmp[ch], step_t, inv_step, thresh, &dist, &nnz, &l1);
+        }
+        cur_c4 = dist + lam_rdoq * ((float)nnz * 2.2f + (float)l1 * 1.1f);
     }
-    float cur_c4 = dist + lam_rdoq * ((float)nnz * 2.2f + (float)l1 * 1.1f);
 
     for (int q = 0; q < 4; ++q) {
         const int32_t qy_target = q >> 1;
@@ -476,6 +943,7 @@ static void mc_refine_quadrants_cached(
             float d_acc = 0.0f;
             int32_t n_acc = 0;
             int32_t l_acc = 0;
+            int pruned = 0;
             for (int32_t ch = 0; ch < c; ++ch) {
                 const float *prev_p = prev_chw + (size_t)ch * plane_sz;
                 const float *cur_p = cur_chw + (size_t)ch * plane_sz;
@@ -491,13 +959,20 @@ static void mc_refine_quadrants_cached(
                     );
                 }
                 mc_dct8_rd_accum_cols(tmp, step_t, inv_step, thresh, &d_acc, &n_acc, &l_acc);
+                float partial = d_acc + lam_rdoq * ((float)n_acc * 2.2f + (float)l_acc * 1.1f);
+                if (partial + pen_4x4_step >= best_pen_c) {
+                    pruned = 1;
+                    break;
+                }
             }
-            float raw_c = d_acc + lam_rdoq * ((float)n_acc * 2.2f + (float)l_acc * 1.1f);
-            if (raw_c + pen_4x4_step < best_pen_c) {
-                best_pen_c = raw_c + pen_4x4_step;
-                best_raw_c = raw_c;
-                best_ndy = ndy;
-                best_ndx = ndx;
+            if (!pruned) {
+                float raw_c = d_acc + lam_rdoq * ((float)n_acc * 2.2f + (float)l_acc * 1.1f);
+                if (raw_c + pen_4x4_step < best_pen_c) {
+                    best_pen_c = raw_c + pen_4x4_step;
+                    best_raw_c = raw_c;
+                    best_ndy = ndy;
+                    best_ndx = ndx;
+                }
             }
         }
 
@@ -546,11 +1021,46 @@ static float mc_dct8_rd_cost_from_pred(
     float step_t,
     float inv_step,
     float thresh,
-    float lam_rdoq
+    float lam_rdoq,
+    float base_pen,
+    float best_limit
 ) {
     const size_t plane_sz = (size_t)h * (size_t)w;
     const int32_t by0 = gi * 8;
     const int32_t bx0 = gj * 8;
+    float dist = 0.0f;
+    int32_t nnz = 0;
+    int32_t l1 = 0;
+    float res[8][8];
+
+    if (by0 + 8 <= h && bx0 + 8 <= w) {
+        const size_t base_off = (size_t)by0 * (size_t)w + (size_t)bx0;
+        for (int32_t ch = 0; ch < c; ++ch) {
+            const float *crow = cur_chw + (size_t)ch * plane_sz + base_off;
+            const float *prow = pred_chw + (size_t)ch * plane_sz + base_off;
+            for (int r = 0; r < 8; ++r) {
+#if defined(__AVX2__)
+                _mm256_storeu_ps(res[r], _mm256_sub_ps(_mm256_loadu_ps(crow), _mm256_loadu_ps(prow)));
+#elif defined(__ARM_NEON) && defined(__aarch64__)
+                vst1q_f32(&res[r][0], vsubq_f32(vld1q_f32(crow), vld1q_f32(prow)));
+                vst1q_f32(&res[r][4], vsubq_f32(vld1q_f32(crow + 4), vld1q_f32(prow + 4)));
+#else
+                for (int col = 0; col < 8; ++col) {
+                    res[r][col] = crow[col] - prow[col];
+                }
+#endif
+                crow += (size_t)w;
+                prow += (size_t)w;
+            }
+            mc_dct8_rd_accum_block(&res[0][0], step_t, inv_step, thresh, &dist, &nnz, &l1);
+            float partial = dist + lam_rdoq * ((float)nnz * 2.2f + (float)l1 * 1.1f);
+            if (partial + base_pen >= best_limit) {
+                return partial;
+            }
+        }
+        return dist + lam_rdoq * ((float)nnz * 2.2f + (float)l1 * 1.1f);
+    }
+
     int32_t py[8], px[8];
     for (int r = 0; r < 8; ++r) {
         int32_t y = by0 + r;
@@ -560,11 +1070,6 @@ static float mc_dct8_rd_cost_from_pred(
         int32_t x = bx0 + col;
         px[col] = (x < w) ? x : (w - 1);
     }
-
-    float dist = 0.0f;
-    int32_t nnz = 0;
-    int32_t l1 = 0;
-    float res[8][8];
 
     for (int32_t ch = 0; ch < c; ++ch) {
         const float *cur_p = cur_chw + (size_t)ch * plane_sz;
@@ -579,6 +1084,10 @@ static float mc_dct8_rd_cost_from_pred(
             }
         }
         mc_dct8_rd_accum_block(&res[0][0], step_t, inv_step, thresh, &dist, &nnz, &l1);
+        float partial = dist + lam_rdoq * ((float)nnz * 2.2f + (float)l1 * 1.1f);
+        if (partial + base_pen >= best_limit) {
+            return partial;
+        }
     }
 
     return dist + lam_rdoq * ((float)nnz * 2.2f + (float)l1 * 1.1f);
@@ -615,18 +1124,27 @@ static void mc_refine_search_worker(int tid, int n_threads, void *vctx) {
     const float pen_8x8_step = 0.5f * ctx->lam_rdoq;
     const float pen_4x4_step = 0.25f * ctx->lam_rdoq;
 
+    float res_bufs[2][MC_REFINE_CACHE_MAX_C][8][8];
+    float tmp_bufs[2][MC_REFINE_CACHE_MAX_C][8][8];
+
     for (int32_t gi = gi_start; gi < gi_end; ++gi) {
         for (int32_t gj = 0; gj < gw8; ++gj) {
             const int32_t idx8 = gi * gw8 + gj;
             const int32_t oy = (int32_t)ctx->mvs_8[idx8 * 2 + 0];
             const int32_t ox = (int32_t)ctx->mvs_8[idx8 * 2 + 1];
+            const int cache_step1 = (ctx->had_init_split[idx8] == 0 && ctx->c <= MC_REFINE_CACHE_MAX_C);
+            int win_idx = 0;
 
             /* Step 1: 8x8 4-point quarter-pel diamond search clamped to [-24, 24] */
-            float best_c8 = mc_dct8_rd_cost_block_8x8(
+            float best_raw_c8 = mc_dct8_rd_cost_block_8x8(
                 ctx->prev_chw, ctx->cur_chw, ctx->c, ctx->h, ctx->w,
                 gi, gj, oy, ox, ctx->subpel_scale,
-                ctx->step_t, ctx->inv_step, ctx->thresh, ctx->lam_rdoq
+                ctx->step_t, ctx->inv_step, ctx->thresh, ctx->lam_rdoq,
+                0.0f, HUGE_VALF,
+                cache_step1 ? res_bufs[win_idx] : NULL,
+                cache_step1 ? tmp_bufs[win_idx] : NULL
             );
+            float best_c8 = best_raw_c8;
             int32_t ny = oy;
             int32_t nx = ox;
 
@@ -636,15 +1154,25 @@ static void mc_refine_search_worker(int tid, int n_threads, void *vctx) {
                 if (cy == oy && cx == ox) continue;
                 int32_t ady = (diamond_dy[d] < 0) ? -diamond_dy[d] : diamond_dy[d];
                 int32_t adx = (diamond_dx[d] < 0) ? -diamond_dx[d] : diamond_dx[d];
-                float c_try = mc_dct8_rd_cost_block_8x8(
+                float pen = pen_8x8_step * (float)(ady + adx);
+                int cand_idx = win_idx ^ 1;
+                float raw_try = mc_dct8_rd_cost_block_8x8(
                     ctx->prev_chw, ctx->cur_chw, ctx->c, ctx->h, ctx->w,
                     gi, gj, cy, cx, ctx->subpel_scale,
-                    ctx->step_t, ctx->inv_step, ctx->thresh, ctx->lam_rdoq
-                ) + pen_8x8_step * (float)(ady + adx);
+                    ctx->step_t, ctx->inv_step, ctx->thresh, ctx->lam_rdoq,
+                    pen, best_c8,
+                    cache_step1 ? res_bufs[cand_idx] : NULL,
+                    cache_step1 ? tmp_bufs[cand_idx] : NULL
+                );
+                float c_try = raw_try + pen;
                 if (c_try < best_c8) {
                     best_c8 = c_try;
+                    best_raw_c8 = raw_try;
                     ny = cy;
                     nx = cx;
+                    if (cache_step1) {
+                        win_idx = cand_idx;
+                    }
                 }
             }
 
@@ -674,7 +1202,9 @@ static void mc_refine_search_worker(int tid, int n_threads, void *vctx) {
                     ctx->prev_chw, ctx->cur_chw, ctx->c, ctx->h, ctx->w,
                     gi, gj, ny, nx, ctx->subpel_scale,
                     ctx->step_t, ctx->inv_step, ctx->thresh, ctx->lam_rdoq,
-                    q_dy, q_dx
+                    q_dy, q_dx,
+                    res_bufs[win_idx], tmp_bufs[win_idx],
+                    cache_step1, best_raw_c8
                 );
             } else {
                 int32_t q_mvy[4], q_mvx[4];
@@ -685,7 +1215,8 @@ static void mc_refine_search_worker(int tid, int n_threads, void *vctx) {
                 float cur_c4 = mc_dct8_rd_cost_block_4x4(
                     ctx->prev_chw, ctx->cur_chw, ctx->c, ctx->h, ctx->w,
                     gi, gj, q_mvy, q_mvx, ctx->subpel_scale,
-                    ctx->step_t, ctx->inv_step, ctx->thresh, ctx->lam_rdoq
+                    ctx->step_t, ctx->inv_step, ctx->thresh, ctx->lam_rdoq,
+                    0.0f, HUGE_VALF
                 );
 
                 for (int q = 0; q < 4; ++q) {
@@ -710,7 +1241,8 @@ static void mc_refine_search_worker(int tid, int n_threads, void *vctx) {
                         float raw_c = mc_dct8_rd_cost_block_4x4(
                             ctx->prev_chw, ctx->cur_chw, ctx->c, ctx->h, ctx->w,
                             gi, gj, q_mvy, q_mvx, ctx->subpel_scale,
-                            ctx->step_t, ctx->inv_step, ctx->thresh, ctx->lam_rdoq
+                            ctx->step_t, ctx->inv_step, ctx->thresh, ctx->lam_rdoq,
+                            pen_4x4_step, best_pen_c
                         );
                         if (raw_c + pen_4x4_step < best_pen_c) {
                             best_pen_c = raw_c + pen_4x4_step;
@@ -776,16 +1308,74 @@ static void mc_refine_split_worker(int tid, int n_threads, void *vctx) {
             }
             float c8 = mc_dct8_rd_cost_from_pred(
                 ctx->cur_chw, ctx->pred8, ctx->c, ctx->h, ctx->w,
-                gi, gj, ctx->step_t, ctx->inv_step, ctx->thresh, ctx->lam_rdoq
-            );
-            float c4 = mc_dct8_rd_cost_from_pred(
-                ctx->cur_chw, ctx->pred4, ctx->c, ctx->h, ctx->w,
-                gi, gj, ctx->step_t, ctx->inv_step, ctx->thresh, ctx->lam_rdoq
+                gi, gj, ctx->step_t, ctx->inv_step, ctx->thresh, ctx->lam_rdoq,
+                0.0f, HUGE_VALF
             );
             float split_pen = ctx->lam_rdoq * (8.0f + 0.5f * (float)sub_l1) * 0.75f;
+            float c4 = mc_dct8_rd_cost_from_pred(
+                ctx->cur_chw, ctx->pred4, ctx->c, ctx->h, ctx->w,
+                gi, gj, ctx->step_t, ctx->inv_step, ctx->thresh, ctx->lam_rdoq,
+                split_pen, c8
+            );
             ctx->split_flags[idx8] = (c4 + split_pen < c8) ? 1 : 0;
         }
     }
+}
+
+typedef struct {
+    mc_reconstruct_scratch_t mc_scratch;
+    int8_t *had_init_split;
+    int8_t *cand_sub_deltas;
+    int8_t *all_zero_split;
+    int8_t *all_one_split;
+    size_t n8_cap;
+    float *pred8;
+    float *pred4;
+    size_t floats_cap;
+} mc_refine_tls_scratch_t;
+
+static NMR_THREAD_LOCAL mc_refine_tls_scratch_t s_refine_tls;
+
+static int32_t mc_refine_tls_reserve(mc_refine_tls_scratch_t *tls, size_t n8, size_t total_floats) {
+    if (n8 > tls->n8_cap) {
+        int8_t *new_had = (int8_t *)malloc(n8 * sizeof(int8_t));
+        int8_t *new_sub = (int8_t *)malloc(n8 * 8u * sizeof(int8_t));
+        int8_t *new_zero = (int8_t *)malloc(n8 * sizeof(int8_t));
+        int8_t *new_one = (int8_t *)malloc(n8 * sizeof(int8_t));
+        if (!new_had || !new_sub || !new_zero || !new_one) {
+            free(new_had);
+            free(new_sub);
+            free(new_zero);
+            free(new_one);
+            return -1;
+        }
+        memset(new_zero, 0, n8 * sizeof(int8_t));
+        memset(new_one, 1, n8 * sizeof(int8_t));
+        free(tls->had_init_split);
+        free(tls->cand_sub_deltas);
+        free(tls->all_zero_split);
+        free(tls->all_one_split);
+        tls->had_init_split = new_had;
+        tls->cand_sub_deltas = new_sub;
+        tls->all_zero_split = new_zero;
+        tls->all_one_split = new_one;
+        tls->n8_cap = n8;
+    }
+    if (total_floats > tls->floats_cap) {
+        float *new_pred8 = (float *)malloc(total_floats * sizeof(float));
+        float *new_pred4 = (float *)malloc(total_floats * sizeof(float));
+        if (!new_pred8 || !new_pred4) {
+            free(new_pred8);
+            free(new_pred4);
+            return -1;
+        }
+        free(tls->pred8);
+        free(tls->pred4);
+        tls->pred8 = new_pred8;
+        tls->pred4 = new_pred4;
+        tls->floats_cap = total_floats;
+    }
+    return 0;
 }
 
 NMR_API int32_t mc_refine_dct8_rd_f32(
@@ -826,24 +1416,24 @@ NMR_API int32_t mc_refine_dct8_rd_f32(
     const float inv_step = 1.0f / step_t;
     const float thresh = step_t * 0.60f;
 
-    int32_t ret = -1;
-    mc_reconstruct_scratch_t mc_scratch = {0};
-    int8_t *had_init_split = (int8_t *)malloc(n8 * sizeof(int8_t));
-    int8_t *cand_sub_deltas = (int8_t *)calloc(n8 * 8u, sizeof(int8_t));
-    int8_t *all_zero_split = (int8_t *)calloc(n8, sizeof(int8_t));
-    int8_t *all_one_split = (int8_t *)malloc(n8 * sizeof(int8_t));
-    float *pred8 = (float *)malloc(total_floats * sizeof(float));
-    float *pred4 = (float *)malloc(total_floats * sizeof(float));
-
-    if (!had_init_split || !cand_sub_deltas || !all_zero_split || !all_one_split || !pred8 || !pred4) {
-        goto cleanup;
+    if (mc_refine_tls_reserve(&s_refine_tls, n8, total_floats) != 0) {
+        return -1;
     }
+
+    int8_t *had_init_split = s_refine_tls.had_init_split;
+    int8_t *cand_sub_deltas = s_refine_tls.cand_sub_deltas;
+    const int8_t *all_zero_split = s_refine_tls.all_zero_split;
+    const int8_t *all_one_split = s_refine_tls.all_one_split;
+    float *pred8 = s_refine_tls.pred8;
+    float *pred4 = s_refine_tls.pred4;
+
+    memset(cand_sub_deltas, 0, n8 * 8u * sizeof(int8_t));
 
     int32_t sub_idx = 0;
     for (size_t idx8 = 0; idx8 < n8; ++idx8) {
         if (split_flags_inout[idx8] != 0) {
             if (sub_idx + 4 > init_n_sub) {
-                goto cleanup;
+                return -1;
             }
             had_init_split[idx8] = 1;
             memcpy(cand_sub_deltas + idx8 * 8u, init_sub_deltas + (size_t)sub_idx * 2u, 8u * sizeof(int8_t));
@@ -851,7 +1441,6 @@ NMR_API int32_t mc_refine_dct8_rd_f32(
         } else {
             had_init_split[idx8] = 0;
         }
-        all_one_split[idx8] = 1;
     }
 
     int n_threads = (gh8 >= 2) ? nmr_effective_thread_count() : 1;
@@ -877,13 +1466,13 @@ NMR_API int32_t mc_refine_dct8_rd_f32(
     nmr_pool_dispatch(mc_refine_search_worker, &search_ctx, n_threads);
 
     int32_t rc8 = mc_reconstruct_f32_scratch(
-        prev_chw, c, h, w, mvs_8_inout, all_zero_split, NULL, 0, subpel_scale, 1, pred8, &mc_scratch
+        prev_chw, c, h, w, mvs_8_inout, all_zero_split, NULL, 0, subpel_scale, 1, pred8, &s_refine_tls.mc_scratch
     );
     int32_t rc4 = mc_reconstruct_f32_scratch(
-        prev_chw, c, h, w, mvs_8_inout, all_one_split, cand_sub_deltas, (int32_t)(n8 * 4u), subpel_scale, 1, pred4, &mc_scratch
+        prev_chw, c, h, w, mvs_8_inout, all_one_split, cand_sub_deltas, (int32_t)(n8 * 4u), subpel_scale, 1, pred4, &s_refine_tls.mc_scratch
     );
     if (rc8 != 0 || rc4 != 0) {
-        goto cleanup;
+        return -1;
     }
 
     mc_refine_split_ctx_t split_ctx = {
@@ -914,21 +1503,9 @@ NMR_API int32_t mc_refine_dct8_rd_f32(
 
     int32_t rc_final = mc_reconstruct_f32_scratch(
         prev_chw, c, h, w, mvs_8_inout, split_flags_inout,
-        n_sub_kept > 0 ? sub_deltas_out : NULL, n_sub_kept, subpel_scale, 1, pred_chw_out, &mc_scratch
+        n_sub_kept > 0 ? sub_deltas_out : NULL, n_sub_kept, subpel_scale, 1, pred_chw_out, &s_refine_tls.mc_scratch
     );
-    if (rc_final == 0) {
-        ret = n_sub_kept;
-    }
-
-cleanup:
-    mc_reconstruct_scratch_free(&mc_scratch);
-    free(had_init_split);
-    free(cand_sub_deltas);
-    free(all_zero_split);
-    free(all_one_split);
-    free(pred8);
-    free(pred4);
-    return ret;
+    return (rc_final == 0) ? n_sub_kept : -1;
 }
 
 
