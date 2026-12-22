@@ -1,6 +1,24 @@
 {
+  "name": "@nmr-live/player",
+  "version": "0.2.0",
+  "description": "Universal browser WebGPU + WASM SIMD128 player and <nmr-video> Web Component for NMR2/NMR2.5 generative latent video streams",
+  "license": "Apache-2.0",
   "private": true,
   "type": "module",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./player": "./src/nmr_player.js",
+    "./element": "./src/nmr_video_element.js",
+    "./moq": "./src/transport_moq.js",
+    "./unpacker": "./src/nmr2_unpacker.js"
+  },
+  "files": [
+    "src/",
+    "embed.html",
+    "NOTICE.txt",
+    "README.md"
+  ],
   "dependencies": {
     "lucide-static": "1.94.0",
     "onnxruntime-web": "1.31.1"
