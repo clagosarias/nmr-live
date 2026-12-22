@@ -11,7 +11,11 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 import numpy as np
-import zstandard as zstd
+
+try:
+    import zstandard as zstd
+except ImportError:
+    zstd = None  # type: ignore[assignment]
 
 from nmr_live._codec_motion_klt import (
     _deadzone_quantize,
@@ -120,6 +124,8 @@ def _pack_nmrl_v1(
     z_norm = (arr[0] - means[:, None, None, None]) / stds[:, None, None, None]
 
     q_step, dz_ratio = QUALITY_TIERS[quality]
+    if zstd is None:
+        raise ImportError("Legacy NMR1 v1 packing requires optional 'zstandard' (`pip install nmr-live[v1]`)")
     comp = zstd.ZstdCompressor(level=zstd_level)
     chunk_blobs: list[bytes] = []
     z_hat_prev: np.ndarray | None = None
@@ -806,6 +812,8 @@ def _iter_v1_chunks(
 ) -> Iterator[tuple[int, np.ndarray]]:
     """Decode NMR1 chunks ``0..limit-1``, yielding denormalized ``[1, C, H, W]`` chunks for ``t >= start_chunk``."""
     q_step, dz_ratio = QUALITY_TIERS[hdr.quality]
+    if zstd is None:
+        raise ImportError("Legacy NMR1 v1 decoding requires optional 'zstandard' (`pip install nmr-live[v1]`)")
     decomp = zstd.ZstdDecompressor()
     chunk_shape = (hdr.channels, hdr.lat_h, hdr.lat_w)
     z_hat_prev: np.ndarray | None = None
