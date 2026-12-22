@@ -7,7 +7,14 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from nmr_live import Nmr2LivePacker, unpack_nmrl, apply_latent_grade, interpolate_latents_2x
+from nmr_live import (
+    Nmr2LivePacker,
+    apply_latent_grade,
+    interpolate_latents,
+    interpolate_latents_2x,
+    unpack_nmrl,
+    unpack_nmrl_with_motion,
+)
 from nmr_live._codec_wire import _assemble_nmr2_container
 from nmr_live.rans import encode_dct_blocks_rans
 from nmr_live.runtime import slerp_latent_pair
@@ -41,15 +48,20 @@ def save(name, z):
 
 for file in sorted([*(ROOT/'assets/demos').glob('*.nmrl'), *directory.glob('*.nmrl')]):
     data = file.read_bytes()
-    z, h, audit = unpack_nmrl(data)
+    z, h, audit, motions = unpack_nmrl_with_motion(data)
     if file.stem == 'modern':
         tags = {data[o] for o in h.chunk_offsets}
         assert h.flags == 31 and tags >= {2, 3, 4, 5, 6, 7}, (h.flags, tags)
         assert data[h.chunk_offsets[0]+1] == 3
         assert {data[o+1] & 12 for o in h.chunk_offsets if data[o] in (3, 5)} == {0, 4, 8}
         save("slow", interpolate_latents_2x(z))
+        save("mc_slow2x", interpolate_latents(z, factor=2, mode="mc-slerp", motions=motions))
+        save("mc_slow4x", interpolate_latents(z, factor=4, mode="mc-slerp", motions=motions))
         save("look", apply_latent_grade(z, contrast=1.2, warmth=-.5))
         save("blend", np.stack([slerp_latent_pair(z[:, :, 5+i], z[:, :, 8+i], (i+1)/4)
                                 for i in range(3)], axis=2))
+    elif file.stem == 'alpine_lake':
+        save("alpine_mc_slow2x", interpolate_latents(z, factor=2, mode="mc-slerp", motions=motions))
+        save("alpine_mc_slow4x", interpolate_latents(z, factor=4, mode="mc-slerp", motions=motions))
     save(file.stem, z)
     print(json.dumps([str(file), file.stem, audit]))

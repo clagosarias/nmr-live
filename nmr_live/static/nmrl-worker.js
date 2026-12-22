@@ -238,8 +238,20 @@ async function runClipDecode(msg, ctrl) {
   };
 
   if (hasTransforms) {
-    let latents = [...decodeChunks(bytes, wasm, header)];
-    if (slowmo) latents = slerpInterpolate2x(latents, wasm);
+    const motions = [];
+    let latents = [...decodeChunks(bytes, wasm, header, { onMotion: (mv) => motions.push(mv) })];
+    if (slowmo) {
+      const slowFactor = typeof slowmo === 'number' && slowmo > 1 ? Math.trunc(slowmo) : 2;
+      const hasMotion = motions.some(Boolean);
+      latents = hasMotion
+        ? slerpInterpolate2x(latents, wasm, {
+            factor: slowFactor,
+            motions,
+            latH: header.lat_h,
+            latW: header.lat_w,
+          })
+        : slerpInterpolate2x(latents, wasm);
+    }
     if (Math.abs((contrast ?? 1) - 1) > 1e-4 || Math.abs(warmth ?? 0) > 1e-4) {
       latents = applyLatentGrade(latents, contrast ?? 1, warmth ?? 0, wasm);
     }

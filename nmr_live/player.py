@@ -711,7 +711,16 @@ def serve_player(
                 dec_req = qs.get("decoder", [state.default_decoder])[0]
                 compare_mode = qs.get("compare", ["taehv"])[0]
                 enhance_req = qs.get("enhance", [DEFAULT_ENHANCER])[0]
-                slowmo = qs.get("slowmo", ["0"])[0] == "1"
+                slowmo_raw = qs.get("slowmo", ["0"])[0].strip()
+                if slowmo_raw == "4":
+                    slowmo: bool | int = 4
+                elif slowmo_raw in ("1", "2"):
+                    slowmo = True
+                else:
+                    slowmo = False
+                interp_req = qs.get("interp", ["mc-slerp"])[0].strip().lower()
+                if interp_req not in ("mc-slerp", "slerp", "lerp", "linear"):
+                    interp_req = "mc-slerp"
                 contrast, ok = self._parse_query_float(qs, "contrast", 1.0)
                 if not ok or contrast is None:
                     return
@@ -748,6 +757,7 @@ def serve_player(
                             warmth=warmth,
                             split=split,
                             fmt=fmt_req,
+                            interp_mode=interp_req,
                         )
                     return
 
@@ -767,6 +777,7 @@ def serve_player(
                         contrast=contrast,
                         warmth=warmth,
                         split=split,
+                        interp_mode=interp_req,
                     )
                 return
 

@@ -74,14 +74,47 @@ function check(code, name) {
   if (code !== 0) throw Error('Invalid NMR2 ' + name);
 }
 
+function extractLastMotion(dec, bh, bw, wasm) {
+  if (!wasm || typeof wasm._nmr_decoder_get_last_has_mv !== 'function') return null;
+  if (!wasm._nmr_decoder_get_last_has_mv(dec)) return null;
+  const nBlocks = bh * bw;
+  const nSub = wasm._nmr_decoder_get_last_n_sub(dec);
+  const subpelScale = wasm._nmr_decoder_get_subpel_scale(dec);
+  const obmc = wasm._nmr_decoder_get_obmc(dec) !== 0;
+  const pMv8 = wasm._nmr_decoder_get_mvs_8(dec);
+  const pSf = wasm._nmr_decoder_get_split_flags(dec);
+  const pSub = nSub > 0 ? wasm._nmr_decoder_get_sub_deltas(dec) : 0;
+  const mv8Len = nBlocks * 2;
+  const sfLen = nBlocks;
+  const subLen = nSub * 2;
+  const byteLength = mv8Len + sfLen + subLen;
+  // Single compact Int8Array backing mvs8 + splitFlags + subDeltas (~0.5-2 KB/chunk).
+  const packed = new Int8Array(byteLength);
+  const heap8 = wasm.HEAP8 ?? new Int8Array(wasm.HEAPU8.buffer);
+  packed.set(heap8.subarray(pMv8, pMv8 + mv8Len), 0);
+  packed.set(heap8.subarray(pSf, pSf + sfLen), mv8Len);
+  if (subLen > 0) packed.set(heap8.subarray(pSub, pSub + subLen), mv8Len + sfLen);
+  return {
+    packed,
+    mvs8: packed.subarray(0, mv8Len),
+    splitFlags: packed.subarray(mv8Len, mv8Len + sfLen),
+    subDeltas: packed.subarray(mv8Len + sfLen),
+    nSub,
+    subpelScale,
+    obmc,
+    byteLength,
+  };
+}
+
 // The stream owns one stateful C99 decoder plus two reusable I/O buffers.
 // Never retain HEAPU8/HEAPF32 views across malloc or native calls, which can
 // grow and detach the Emscripten heap.
-export function* decodeChunks(bytes, wasm, header = parseNmrl(bytes)) {
+export function* decodeChunks(bytes, wasm, header = parseNmrl(bytes), options = null) {
   const {channels: c, lat_h: h, lat_w: w} = header;
   const bh = Math.ceil(h/8), bw = Math.ceil(w/8);
   const size = c*h*w, coeffs = c*bh*bw*64;
   if (coeffs > 8_388_608) throw Error('Latent dimensions too large');
+  const onMotion = typeof options === 'function' ? options : options?.onMotion ?? null;
   let maxChunk = 0;
   for (const len of header.chunk_lengths) if (len > maxChunk) maxChunk = len;
   const allocated = [];
@@ -102,6 +135,7 @@ export function* decodeChunks(bytes, wasm, header = parseNmrl(bytes)) {
       const length = header.chunk_lengths[t];
       wasm.HEAPU8.set(bytes.subarray(offset, offset+length), raw);
       check(wasm._nmr_decoder_decode_chunk(dec, raw, length, 1, out), 'chunk');
+      if (onMotion) onMotion(extractLastMotion(dec, bh, bw, wasm), t);
       const start = out >>> 2;
       yield wasm.HEAPF32.slice(start, start+size);
     }
@@ -185,7 +219,12 @@ export function createLiveDecoder(initBytes, wasm) {
     return wasm.HEAPF32.slice(start, start + size);
   }
 
-  return { header, decodeChunk, dispose };
+  function getLastMotion() {
+    if (disposed || !dec) return null;
+    return extractLastMotion(dec, bh, bw, wasm);
+  }
+
+  return { header, decodeChunk, getLastMotion, dispose };
 }
 
 // Read exactly through the next indexed boundary before executing each step.
@@ -223,7 +262,8 @@ export async function readStream(source, size, wasm, validate, onChunk, shouldCa
       i_chunk: 0,
       p_chunks: 0,
     };
-    steps = decodeChunks(bytes, wasm, header);
+    let lastMotion = null;
+    steps = decodeChunks(bytes, wasm, header, { onMotion: mv => { lastMotion = mv; } });
     for (let t = 0; t < n_chunks; t++) {
       if (shouldCancel?.()) return null;
       const offset = header.chunk_offsets[t];
@@ -233,10 +273,11 @@ export async function readStream(source, size, wasm, validate, onChunk, shouldCa
       const tag = bytes[offset];
       if (tag > 7) throw Error('Invalid NMR2 chunk');
       audit[tag & 1 ? 'p_chunks' : 'i_chunk'] += length;
+      lastMotion = null;
       const start = performance.now();
       const chunk = steps.next().value;
       ms += performance.now()-start;
-      onChunk(chunk);
+      onChunk(chunk, lastMotion);
       if (shouldCancel?.()) return null;
       if (t === 0 || t % 4 === 3) await new Promise(resolve => setTimeout(resolve, 0));
     }
@@ -304,8 +345,154 @@ function slerpPairsWasm(pairs, wasm) {
   }
 }
 
-export function slerpInterpolate2x(latents, wasm = null) {
+function lerpScalar(a, b, t) {
+  if (a.length !== b.length) throw Error('Latent dimensions differ');
+  const result = new Float32Array(a.length);
+  const u = 1 - t;
+  for (let i = 0; i < a.length; i++) result[i] = u * a[i] + t * b[i];
+  return result;
+}
+
+function mcSlerpPairsWasm(pairs, latH, latW, wasm, obmc = true) {
+  const n = pairs.length;
+  if (!n) return [];
+  const size = pairs[0][0].length;
+  const channels = size / (latH * latW);
+  if (!Number.isInteger(channels) || channels <= 0) {
+    throw Error('Latent dimensions do not match latH x latW');
+  }
+  const bh = Math.ceil(latH / 8), bw = Math.ceil(latW / 8);
+  const nBlocks = bh * bw;
+  const mv8Len = nBlocks * 2;
+  const sfLen = nBlocks;
+  let maxSubLen = 0;
+  for (const [, , , mv] of pairs) {
+    if (mv && mv.subDeltas && mv.subDeltas.length > maxSubLen) maxSubLen = mv.subDeltas.length;
+  }
+  const byteLen = size * 4;
+  let pa = 0, pb = 0, po = 0, pMv8 = 0, pSf = 0, pSub = 0;
+  try {
+    pa = wasm._malloc(byteLen);
+    pb = wasm._malloc(byteLen);
+    po = wasm._malloc(byteLen);
+    pMv8 = wasm._malloc(Math.max(1, mv8Len));
+    pSf = wasm._malloc(Math.max(1, sfLen));
+    if (maxSubLen > 0) pSub = wasm._malloc(maxSubLen);
+    if (!pa || !pb || !po || !pMv8 || !pSf || (maxSubLen > 0 && !pSub)) {
+      throw Error('Insufficient memory for MC-SLERP');
+    }
+    const results = new Array(n);
+    const useObmc = obmc ? 1 : 0;
+    for (let i = 0; i < n; i++) {
+      const [a, b, t, mv] = pairs[i];
+      if (a.length !== size || b.length !== size) throw Error('Latent dimensions differ');
+      wasm.HEAPF32.set(a, pa >>> 2);
+      wasm.HEAPF32.set(b, pb >>> 2);
+      if (mv && mv.mvs8 && mv.splitFlags) {
+        const heap8 = wasm.HEAP8 ?? new Int8Array(wasm.HEAPU8.buffer);
+        heap8.set(mv.mvs8, pMv8);
+        heap8.set(mv.splitFlags, pSf);
+        const nSub = mv.nSub | 0;
+        if (nSub > 0 && mv.subDeltas) heap8.set(mv.subDeltas, pSub);
+        check(
+          wasm._nmr_mc_slerp_f32(
+            pa, pb, channels, latH, latW,
+            pMv8, pSf, nSub > 0 ? pSub : 0, nSub,
+            mv.subpelScale || 4, useObmc, t, po
+          ),
+          'mc_slerp'
+        );
+      } else {
+        check(wasm._nmr_slerp_f32(pa, pb, channels, latH * latW, t, po), 'slerp');
+      }
+      const start = po >>> 2;
+      results[i] = wasm.HEAPF32.slice(start, start + size);
+    }
+    return results;
+  } finally {
+    if (pSub) wasm._free(pSub);
+    if (pSf) wasm._free(pSf);
+    if (pMv8) wasm._free(pMv8);
+    if (po) wasm._free(po);
+    if (pb) wasm._free(pb);
+    if (pa) wasm._free(pa);
+  }
+}
+
+export function mcSlerpInterpolate(
+  latents,
+  {factor = 2, mode = 'mc-slerp', motions = null, latH = 0, latW = 0, obmc = true, wasm = null} = {}
+) {
+  const fac = Math.max(1, Math.trunc(factor));
+  if (latents.length <= 1 || fac === 1) return latents.slice();
+  const normMode = String(mode || 'mc-slerp').toLowerCase().replace('_', '-');
+  const out = new Array((latents.length - 1) * fac + 1);
+  out[0] = latents[0];
+
+  if (normMode === 'lerp' || normMode === 'linear') {
+    for (let i = 1; i < latents.length; i++) {
+      for (let k = 1; k < fac; k++) {
+        out[(i - 1) * fac + k] = lerpScalar(latents[i - 1], latents[i], k / fac);
+      }
+      out[i * fac] = latents[i];
+    }
+    return out;
+  }
+
+  const useMc =
+    normMode === 'mc-slerp' &&
+    Array.isArray(motions) &&
+    motions.length === latents.length &&
+    latH > 0 &&
+    latW > 0 &&
+    wasm &&
+    typeof wasm._nmr_mc_slerp_f32 === 'function';
+
+  if (useMc) {
+    const pairs = [];
+    for (let i = 1; i < latents.length; i++) {
+      const mv = motions[i] ?? null;
+      for (let k = 1; k < fac; k++) {
+        pairs.push([latents[i - 1], latents[i], k / fac, mv]);
+      }
+    }
+    const mids = mcSlerpPairsWasm(pairs, latH, latW, wasm, obmc);
+    let mIdx = 0;
+    for (let i = 1; i < latents.length; i++) {
+      for (let k = 1; k < fac; k++) out[(i - 1) * fac + k] = mids[mIdx++];
+      out[i * fac] = latents[i];
+    }
+    return out;
+  }
+
+  if (wasm && typeof wasm._nmr_slerp_f32 === 'function') {
+    const pairs = [];
+    for (let i = 1; i < latents.length; i++) {
+      for (let k = 1; k < fac; k++) pairs.push([latents[i - 1], latents[i], k / fac]);
+    }
+    const mids = slerpPairsWasm(pairs, wasm);
+    let mIdx = 0;
+    for (let i = 1; i < latents.length; i++) {
+      for (let k = 1; k < fac; k++) out[(i - 1) * fac + k] = mids[mIdx++];
+      out[i * fac] = latents[i];
+    }
+    return out;
+  }
+
+  for (let i = 1; i < latents.length; i++) {
+    for (let k = 1; k < fac; k++) {
+      out[(i - 1) * fac + k] = slerpScalar(latents[i - 1], latents[i], k / fac);
+    }
+    out[i * fac] = latents[i];
+  }
+  return out;
+}
+
+export function slerpInterpolate2x(latents, wasm = null, options = null) {
   if (latents.length <= 1) return latents.slice();
+  if (options && typeof options === 'object') {
+    return mcSlerpInterpolate(latents, {factor: 2, mode: 'mc-slerp', ...options, wasm});
+  }
   if (wasm && typeof wasm._nmr_slerp_f32 === 'function') {
     const pairs = [];
     for (let i = 1; i < latents.length; i++) pairs.push([latents[i - 1], latents[i], 0.5]);

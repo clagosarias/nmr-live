@@ -82,7 +82,7 @@ static inline void mc_obmc_coord_1d(
         *out_rem = (uint8_t)rem;
         *out_w1 = 0.5f * (float)rem;
         *out_w0 = 1.0f - *out_w1;
-    } else {
+    } else if (subpel_scale == 4) {
         int32_t s = mc_clamp_i32(4 * pos + mv, 0, max_s);
         int32_t i0 = s >> 2;
         int32_t rem = s & 3;
@@ -90,6 +90,15 @@ static inline void mc_obmc_coord_1d(
         *out_i1 = (i0 + 1 < dim) ? (i0 + 1) : (dim - 1);
         *out_rem = (uint8_t)rem;
         *out_w1 = 0.25f * (float)rem;
+        *out_w0 = 1.0f - *out_w1;
+    } else {
+        int32_t s = mc_clamp_i32(16 * pos + mv, 0, max_s);
+        int32_t i0 = s >> 4;
+        int32_t rem = s & 15;
+        *out_i0 = i0;
+        *out_i1 = (i0 + 1 < dim) ? (i0 + 1) : (dim - 1);
+        *out_rem = (uint8_t)rem;
+        *out_w1 = 0.0625f * (float)rem;
         *out_w0 = 1.0f - *out_w1;
     }
 }
@@ -108,7 +117,7 @@ static void mc_obmc_build_edges(
     mc_obmc_v_edge_t *v_edges,
     int32_t *out_nv
 ) {
-    const int32_t shift = (subpel_scale == 2) ? 1 : 2;
+    const int32_t shift = (subpel_scale == 2) ? 1 : ((subpel_scale == 4) ? 2 : 4);
     int32_t nh = 0;
     int32_t nv = 0;
 
@@ -728,76 +737,32 @@ int32_t mc_reconstruct_scratch_reserve(
     return 0;
 }
 
-NMR_API int32_t mc_reconstruct_f32_scratch(
+int32_t mc_warp_mv4_f32_scratch(
     const float *prev_chw,
     int32_t c,
     int32_t h,
     int32_t w,
-    const int8_t *mvs_8,
-    const int8_t *split_flags,
-    const int8_t *sub_mv_deltas,
-    int32_t n_sub,
+    const int32_t *mv4,
     int32_t subpel_scale,
     int32_t use_obmc,
     float *out_chw,
     mc_reconstruct_scratch_t *scratch
 ) {
-    if (!prev_chw || !mvs_8 || !split_flags || !out_chw || !scratch) return -1;
-    if (c <= 0 || h <= 0 || w <= 0 || n_sub < 0) return -1;
-    if (subpel_scale != 2 && subpel_scale != 4) return -1;
-    if (n_sub > 0 && !sub_mv_deltas) return -1;
+    if (!prev_chw || !mv4 || !out_chw || !scratch) return -1;
+    if (c <= 0 || h <= 0 || w <= 0) return -1;
+    if (subpel_scale != 2 && subpel_scale != 4 && subpel_scale != 16) return -1;
 
-    int32_t gh8 = (h + 7) / 8;
-    int32_t gw8 = (w + 7) / 8;
-    int32_t gh4 = gh8 * 2;
-    int32_t gw4 = gw8 * 2;
-
-    size_t mv4_need = (size_t)gh4 * (size_t)gw4 * 2u;
-    if (mv4_need > scratch->mv4_cap) {
-        if (mv4_need > SIZE_MAX / sizeof(int32_t)) return -1;
-        int32_t *next_mv4 = (int32_t *)malloc(mv4_need * sizeof(int32_t));
-        if (!next_mv4) return -1;
-        free(scratch->mv4);
-        scratch->mv4 = next_mv4;
-        scratch->mv4_cap = mv4_need;
-    }
-    int32_t *mv4 = scratch->mv4;
-
-    int32_t sub_idx = 0;
-    for (int32_t gi = 0; gi < gh8; ++gi) {
-        for (int32_t gj = 0; gj < gw8; ++gj) {
-            int32_t idx8 = gi * gw8 + gj;
-            int32_t py = (int32_t)mvs_8[idx8 * 2 + 0];
-            int32_t px = (int32_t)mvs_8[idx8 * 2 + 1];
-            if (split_flags[idx8] != 0) {
-                if (sub_idx + 4 > n_sub) {
-                    return -1;
-                }
-                for (int32_t sy = 0; sy < 2; ++sy) {
-                    for (int32_t sx = 0; sx < 2; ++sx) {
-                        int32_t idx4 = (gi * 2 + sy) * gw4 + (gj * 2 + sx);
-                        mv4[idx4 * 2 + 0] = py + (int32_t)sub_mv_deltas[sub_idx * 2 + 0];
-                        mv4[idx4 * 2 + 1] = px + (int32_t)sub_mv_deltas[sub_idx * 2 + 1];
-                        sub_idx++;
-                    }
-                }
-            } else {
-                for (int32_t sy = 0; sy < 2; ++sy) {
-                    for (int32_t sx = 0; sx < 2; ++sx) {
-                        int32_t idx4 = (gi * 2 + sy) * gw4 + (gj * 2 + sx);
-                        mv4[idx4 * 2 + 0] = py;
-                        mv4[idx4 * 2 + 1] = px;
-                    }
-                }
-            }
-        }
-    }
+    const int32_t gh8 = (h + 7) / 8;
+    const int32_t gw8 = (w + 7) / 8;
+    const int32_t gh4 = gh8 * 2;
+    const int32_t gw4 = gw8 * 2;
 
     const size_t plane_sz = (size_t)h * (size_t)w;
     const int32_t max_sy = subpel_scale * h - 1;
     const int32_t max_sx = subpel_scale * w - 1;
-    const int32_t shift = (subpel_scale == 4) ? 2 : 1;
+    const int32_t shift = (subpel_scale == 2) ? 1 : ((subpel_scale == 4) ? 2 : 4);
     const int32_t mask = subpel_scale - 1;
+    const float inv_scale = (subpel_scale == 16) ? 0.0625f : 0.25f;
 
     for (int32_t bi = 0; bi < gh4; ++bi) {
         int32_t y_start = bi * 4;
@@ -827,7 +792,7 @@ NMR_API int32_t mc_reconstruct_f32_scratch(
             }
 
             if (interior) {
-                const float wx1 = 0.25f * (float)rx_blk;
+                const float wx1 = inv_scale * (float)rx_blk;
                 const float wx0 = 1.0f - wx1;
                 for (int32_t y = y_start; y < y_end; ++y) {
                     int32_t sy = mc_clamp_i32(subpel_scale * y + mvy, 0, max_sy);
@@ -947,7 +912,7 @@ NMR_API int32_t mc_reconstruct_f32_scratch(
                             }
 #endif
                         } else {
-                            const float wy1 = 0.25f * (float)ry;
+                            const float wy1 = inv_scale * (float)ry;
                             const float wy0 = 1.0f - wy1;
                             if (rx_blk == 0) {
 #if defined(__wasm_simd128__)
@@ -1022,8 +987,8 @@ NMR_API int32_t mc_reconstruct_f32_scratch(
                     bx0[k] = sx >> shift;
                     brx[k] = sx & mask;
                     bx1[k] = (bx0[k] + 1 < w) ? (bx0[k] + 1) : (w - 1);
-                    if (subpel_scale == 4) {
-                        bwx1[k] = 0.25f * (float)brx[k];
+                    if (subpel_scale != 2) {
+                        bwx1[k] = inv_scale * (float)brx[k];
                         bwx0[k] = 1.0f - bwx1[k];
                     }
                 }
@@ -1077,7 +1042,7 @@ NMR_API int32_t mc_reconstruct_f32_scratch(
                                 }
                             }
                         } else {
-                            const float wy1 = 0.25f * (float)ry;
+                            const float wy1 = inv_scale * (float)ry;
                             const float wy0 = 1.0f - wy1;
                             for (int32_t ch = 0; ch < c; ++ch) {
                                 const float *row0 = prev_chw + (size_t)ch * plane_sz + row0_off;
@@ -1126,6 +1091,76 @@ NMR_API int32_t mc_reconstruct_f32_scratch(
     }
 
     return 0;
+}
+
+NMR_API int32_t mc_reconstruct_f32_scratch(
+    const float *prev_chw,
+    int32_t c,
+    int32_t h,
+    int32_t w,
+    const int8_t *mvs_8,
+    const int8_t *split_flags,
+    const int8_t *sub_mv_deltas,
+    int32_t n_sub,
+    int32_t subpel_scale,
+    int32_t use_obmc,
+    float *out_chw,
+    mc_reconstruct_scratch_t *scratch
+) {
+    if (!prev_chw || !mvs_8 || !split_flags || !out_chw || !scratch) return -1;
+    if (c <= 0 || h <= 0 || w <= 0 || n_sub < 0) return -1;
+    if (subpel_scale != 2 && subpel_scale != 4) return -1;
+    if (n_sub > 0 && !sub_mv_deltas) return -1;
+
+    int32_t gh8 = (h + 7) / 8;
+    int32_t gw8 = (w + 7) / 8;
+    int32_t gh4 = gh8 * 2;
+    int32_t gw4 = gw8 * 2;
+
+    size_t mv4_need = (size_t)gh4 * (size_t)gw4 * 2u;
+    if (mv4_need > scratch->mv4_cap) {
+        if (mv4_need > SIZE_MAX / sizeof(int32_t)) return -1;
+        int32_t *next_mv4 = (int32_t *)malloc(mv4_need * sizeof(int32_t));
+        if (!next_mv4) return -1;
+        free(scratch->mv4);
+        scratch->mv4 = next_mv4;
+        scratch->mv4_cap = mv4_need;
+    }
+    int32_t *mv4 = scratch->mv4;
+
+    int32_t sub_idx = 0;
+    for (int32_t gi = 0; gi < gh8; ++gi) {
+        for (int32_t gj = 0; gj < gw8; ++gj) {
+            int32_t idx8 = gi * gw8 + gj;
+            int32_t py = (int32_t)mvs_8[idx8 * 2 + 0];
+            int32_t px = (int32_t)mvs_8[idx8 * 2 + 1];
+            if (split_flags[idx8] != 0) {
+                if (sub_idx + 4 > n_sub) {
+                    return -1;
+                }
+                for (int32_t sy = 0; sy < 2; ++sy) {
+                    for (int32_t sx = 0; sx < 2; ++sx) {
+                        int32_t idx4 = (gi * 2 + sy) * gw4 + (gj * 2 + sx);
+                        mv4[idx4 * 2 + 0] = py + (int32_t)sub_mv_deltas[sub_idx * 2 + 0];
+                        mv4[idx4 * 2 + 1] = px + (int32_t)sub_mv_deltas[sub_idx * 2 + 1];
+                        sub_idx++;
+                    }
+                }
+            } else {
+                for (int32_t sy = 0; sy < 2; ++sy) {
+                    for (int32_t sx = 0; sx < 2; ++sx) {
+                        int32_t idx4 = (gi * 2 + sy) * gw4 + (gj * 2 + sx);
+                        mv4[idx4 * 2 + 0] = py;
+                        mv4[idx4 * 2 + 1] = px;
+                    }
+                }
+            }
+        }
+    }
+
+    return mc_warp_mv4_f32_scratch(
+        prev_chw, c, h, w, mv4, subpel_scale, use_obmc, out_chw, scratch
+    );
 }
 
 /* Reconstruct exact half-pel or quarter-pel motion-compensated prediction

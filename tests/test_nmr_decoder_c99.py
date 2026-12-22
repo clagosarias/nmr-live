@@ -568,3 +568,119 @@ def test_nmr_decoder_decode_chunk_zero_heap_allocations(tmp_path: Path) -> None:
         check=False,
     )
     assert proc.returncode == 0, f"Zero-malloc check failed (rc={proc.returncode}): {proc.stderr}"
+
+
+def test_decoder_exposes_decoded_mvs_and_live_parity() -> None:
+    from nmr_live.codec import unpack_nmrl_with_motion
+    from nmr_live.rans import ChunkMotionField
+
+    rng = np.random.default_rng(202611)
+    c, h, w = 16, 32, 48
+    y, x = np.mgrid[0 : 2 * np.pi : 32j, 0 : 2 * np.pi : 48j].astype(np.float32)
+    phase = (np.arange(c, dtype=np.float32) * 0.35)[:, None, None]
+
+    # Smooth horizontal translation (2 latent px per chunk) followed by a hard scene cut
+    frames = []
+    for t in range(4):
+        shift = 0.25 * t
+        frames.append(np.sin(2.0 * x - shift + phase) * np.cos(1.5 * y + phase))
+    # Hard scene cut at chunk 4 -> forces midstream intra chunk (None MV)
+    frames.append(rng.normal(0.0, 2.0, size=(c, h, w)).astype(np.float32))
+    frames.append(frames[-1] + rng.normal(0.0, 0.02, size=(c, h, w)).astype(np.float32))
+
+    packer = Nmr2LivePacker(rgb_size=(w * 8, h * 8), fps_num=16, quality=4, prompt="mc-slerp-mv-test")
+    blobs = [packer.push_chunk(f) for f in frames]
+    init_bytes = packer.stream_init_bytes()
+    container = packer.finalize_nmrl()
+
+    z_off, hdr, audit, motions = unpack_nmrl_with_motion(container)
+    assert sum(audit.values()) == len(container)
+    assert len(motions) == hdr.n_chunks
+    assert motions[0] is None  # chunk 0 is always intra
+    assert any(isinstance(m, ChunkMotionField) for m in motions[1:])
+
+    live = Nmr2LiveUnpacker(init_bytes)
+    for t, blob in enumerate(blobs):
+        z_live = live.decode_chunk(blob, capture_motion=True)
+        assert np.array_equal(z_live[0, :, 0], z_off[0, :, t])
+        live_mv = live.last_motion_field()
+        if motions[t] is None:
+            assert live_mv is None
+        else:
+            assert live_mv is not None
+            assert live_mv.subpel_scale == motions[t].subpel_scale == 4
+            assert live_mv.obmc == motions[t].obmc is True
+            assert np.array_equal(live_mv.mvs_8, motions[t].mvs_8)
+            assert np.array_equal(live_mv.split_flags, motions[t].split_flags)
+            assert np.array_equal(live_mv.sub_deltas, motions[t].sub_deltas)
+            assert 0 < live_mv.nbytes < 2048
+
+
+def test_mc_slerp_translation_gain_occlusion_and_fallbacks() -> None:
+    from nmr_live.metrics import weighted_latent_mse_psnr
+    from nmr_live.rans import ChunkMotionField, mc_slerp_f32_c, slerp_f32_c
+    from nmr_live.runtime import interpolate_latents, slerp_latent_pair
+
+    c, h, w = 16, 32, 48
+    bh, bw = (h + 7) // 8, (w + 7) // 8
+    y, x = np.mgrid[0:h, 0:w].astype(np.float32)
+    phase = (np.arange(c, dtype=np.float32) * 0.4)[:, None, None]
+
+    def _scene(dx: float, dy: float) -> np.ndarray:
+        return (
+            np.sin(0.35 * (x - dx) + phase) * np.cos(0.30 * (y - dy) - phase)
+            + 0.5 * np.cos(0.65 * (x - dx) - 0.45 * (y - dy) + phase)
+        ).astype(np.float32)
+
+    # Pure translation: object moves (+4, +2) latent pixels from t=0 to t=1.
+    # In backward-gather convention z_1(x, y) = z_0(x - 4, y - 2), so mv = (-2, -4) px = (-8, -16) quarter-pel.
+    z0 = _scene(0.0, 0.0)
+    z1 = _scene(4.0, 2.0)
+    mvs_8 = np.empty((bh, bw, 2), dtype=np.int8)
+    mvs_8[:, :, 0] = -8
+    mvs_8[:, :, 1] = -16
+    split_flags = np.zeros((bh, bw), dtype=np.int8)
+    sub_deltas = np.zeros((0, 2), dtype=np.int8)
+    mv = ChunkMotionField(mvs_8=mvs_8, split_flags=split_flags, sub_deltas=sub_deltas, subpel_scale=4, obmc=True)
+
+    for alpha in (0.25, 0.5, 0.75):
+        gt = _scene(4.0 * alpha, 2.0 * alpha)
+        pred_lerp = (1.0 - alpha) * z0 + alpha * z1
+        pred_slerp = slerp_latent_pair(z0, z1, alpha, channel_axis=0)
+        pred_mc = mc_slerp_f32_c(z0, z1, alpha, mv, obmc=True)
+        # Crop 4px border so clamping at frame edge does not dominate translation metric
+        sl = (slice(None), None, slice(4, -4), slice(4, -4))
+        _, psnr_lerp = weighted_latent_mse_psnr(gt[sl], pred_lerp[sl])
+        _, psnr_slerp = weighted_latent_mse_psnr(gt[sl], pred_slerp[sl])
+        _, psnr_mc = weighted_latent_mse_psnr(gt[sl], pred_mc[sl])
+        assert psnr_mc > psnr_slerp + 10.0, f"alpha={alpha}: MC-SLERP ({psnr_mc:.2f}) must crush SLERP ({psnr_slerp:.2f})"
+        assert psnr_mc > psnr_lerp + 10.0, f"alpha={alpha}: MC-SLERP ({psnr_mc:.2f}) must crush LERP ({psnr_lerp:.2f})"
+
+    # 1. Intra fallback (motion=None) and zero-MV fallback match C99 SLERP bit-for-bit
+    zero_mv = ChunkMotionField(
+        mvs_8=np.zeros((bh, bw, 2), dtype=np.int8),
+        split_flags=np.zeros((bh, bw), dtype=np.int8),
+        sub_deltas=np.zeros((0, 2), dtype=np.int8),
+        subpel_scale=4,
+        obmc=True,
+    )
+    ref_slerp = slerp_f32_c(z0, z1, 0.5)
+    assert np.array_equal(mc_slerp_f32_c(z0, z1, 0.5, None), ref_slerp)
+    assert np.array_equal(mc_slerp_f32_c(z0, z1, 0.5, zero_mv), ref_slerp)
+
+    # 2. Occlusion fallback: if frames are identical (a == b) yet a bad MV is given,
+    # err_unw == 0 < err_mc so occlusion weight w_mc == 0 and output recovers exact a == b!
+    bad_mv_out = mc_slerp_f32_c(z0, z0, 0.5, mv, obmc=True)
+    assert float(np.max(np.abs(bad_mv_out - z0))) < 1e-5
+
+    # 3. interpolate_latents supports 2x and 4x across lerp, slerp, mc-slerp
+    pair = np.stack([z0, z1], axis=1)[None]
+    for mode in ("lerp", "slerp", "mc-slerp"):
+        out2 = interpolate_latents(pair, factor=2, mode=mode, motions=[None, mv])
+        out4 = interpolate_latents(pair, factor=4, mode=mode, motions=[None, mv])
+        assert out2.shape == (1, c, 3, h, w)
+        assert out4.shape == (1, c, 5, h, w)
+        assert np.array_equal(out2[:, :, 0], pair[:, :, 0])
+        assert np.array_equal(out2[:, :, 2], pair[:, :, 1])
+        assert np.array_equal(out4[:, :, 0], pair[:, :, 0])
+        assert np.array_equal(out4[:, :, 4], pair[:, :, 1])

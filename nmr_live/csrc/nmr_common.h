@@ -200,6 +200,18 @@ extern int32_t mc_reconstruct_scratch_reserve(
     int32_t w
 );
 
+extern int32_t mc_warp_mv4_f32_scratch(
+    const float *prev_chw,
+    int32_t c,
+    int32_t h,
+    int32_t w,
+    const int32_t *mv4,
+    int32_t subpel_scale,
+    int32_t use_obmc,
+    float *out_chw,
+    mc_reconstruct_scratch_t *scratch
+);
+
 extern NMR_API void mc_reconstruct_scratch_free(mc_reconstruct_scratch_t *scratch);
 
 extern NMR_API int32_t mc_reconstruct_f32_scratch(
@@ -367,6 +379,28 @@ extern NMR_API const float *nmr_decoder_get_klt_u(const nmr_decoder_t *dec);
 extern NMR_API const float *nmr_decoder_get_klt_inv_w(const nmr_decoder_t *dec);
 extern NMR_API const float *nmr_decoder_get_z_hat_prev(const nmr_decoder_t *dec);
 
+/* Decoded motion-field metadata and zero-copy buffer accessors (opt-in, zero wire overhead). */
+typedef struct {
+    int32_t has_mv;
+    int32_t bh;
+    int32_t bw;
+    int32_t n_sub;
+    int32_t subpel_scale;
+    int32_t obmc;
+} nmr_mv_info_t;
+
+extern NMR_API int32_t nmr_decoder_get_mv_info(
+    const nmr_decoder_t *dec,
+    nmr_mv_info_t *out_info
+);
+extern NMR_API int32_t nmr_decoder_get_last_has_mv(const nmr_decoder_t *dec);
+extern NMR_API int32_t nmr_decoder_get_last_n_sub(const nmr_decoder_t *dec);
+extern NMR_API int32_t nmr_decoder_get_subpel_scale(const nmr_decoder_t *dec);
+extern NMR_API int32_t nmr_decoder_get_obmc(const nmr_decoder_t *dec);
+extern NMR_API const int8_t *nmr_decoder_get_mvs_8(const nmr_decoder_t *dec);
+extern NMR_API const int8_t *nmr_decoder_get_split_flags(const nmr_decoder_t *dec);
+extern NMR_API const int8_t *nmr_decoder_get_sub_deltas(const nmr_decoder_t *dec);
+
 /* Client latent transforms (defined in nmr_decoder.c). */
 extern NMR_API int32_t nmr_slerp_f32(
     const float *a,
@@ -374,6 +408,21 @@ extern NMR_API int32_t nmr_slerp_f32(
     int32_t channels,
     int32_t plane,
     float t,
+    float *out
+);
+extern NMR_API int32_t nmr_mc_slerp_f32(
+    const float *a,
+    const float *b,
+    int32_t channels,
+    int32_t h,
+    int32_t w,
+    const int8_t *mvs_8,
+    const int8_t *split_flags,
+    const int8_t *sub_mv_deltas,
+    int32_t n_sub,
+    int32_t subpel_scale,
+    int32_t use_obmc,
+    float alpha,
     float *out
 );
 extern NMR_API int32_t nmr_latent_channel_stats_f32(

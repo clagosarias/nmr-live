@@ -20,10 +20,13 @@ from nmr_live._codec_chunks import (
     _pack_nmrl_v2 as _pack_nmrl_v2,
     iter_nmrl_chunks as iter_nmrl_chunks,
     iter_nmrl_chunks_from_file as iter_nmrl_chunks_from_file,
+    iter_nmrl_chunks_with_motion as iter_nmrl_chunks_with_motion,
     open_nmrl_chunks_from_file as open_nmrl_chunks_from_file,
     pack_nmrl as pack_nmrl,
     unpack_nmrl as unpack_nmrl,
+    unpack_nmrl_with_motion as unpack_nmrl_with_motion,
 )
+from nmr_live.rans import ChunkMotionField as ChunkMotionField
 from nmr_live._codec_live import (
     Nmr2LivePacker as Nmr2LivePacker,
     Nmr2LiveUnpacker as Nmr2LiveUnpacker,

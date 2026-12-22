@@ -105,6 +105,8 @@ def main() -> None:
     d.add_argument("--decoder", default=DEFAULT_DECODER, choices=DECODER_BACKENDS)
     d.add_argument("--enhance", default=DEFAULT_ENHANCER, choices=ENHANCER_MODES)
     d.add_argument("--slowmo-2x", action="store_true")
+    d.add_argument("--slowmo-4x", action="store_true")
+    d.add_argument("--interp-mode", default="mc-slerp", choices=["mc-slerp", "slerp", "lerp"])
     d.add_argument("--contrast", type=float, default=1.0)
     d.add_argument("--warmth", type=float, default=0.0)
 
@@ -199,11 +201,14 @@ def main() -> None:
         chk = sanity_check(args.out)
         print(json.dumps({**res, **chk}, indent=2))
     elif args.cmd == "decode":
+        slowmo_factor = 4 if args.slowmo_4x else (2 if args.slowmo_2x else 1)
         _, hdr, m = decode_nmrl(
             args.nmrl,
             out_mp4=args.out_mp4,
             decoder_name=args.decoder,
-            slowmo_2x=args.slowmo_2x,
+            slowmo_2x=(slowmo_factor == 2),
+            slowmo_factor=slowmo_factor,
+            interp_mode=args.interp_mode,
             contrast=args.contrast,
             warmth=args.warmth,
             enhance=args.enhance,

@@ -127,7 +127,8 @@ export class PlaybackFSM {
     this.preparedStreamId = this.streamId;
     this.availableChunks = available;
     this.totalChunks = expected;
-    this.total = (clip.frames - 1) * (slow ? 2 : 1) + 1;
+    const slowFactor = slow === true ? 2 : (typeof slow === 'number' && slow > 1 ? Math.trunc(slow) : 1);
+    this.total = (clip.frames - 1) * slowFactor + 1;
     this.capacity = this.computeCapacity(clip.width, clip.height);
     this.playing = !!playing;
     this.phase = this.ready ? (this.playing ? 'buffering' : 'paused') : 'loading';

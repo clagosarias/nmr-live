@@ -476,13 +476,30 @@ def test_iter_transformed_latent_chunks_parity_and_edge_cases(monkeypatch):
             stacked_g = np.stack([c for _, c in graded_chunks], axis=2)
             assert float(np.max(np.abs(stacked_g - expected_graded))) == 0.0
 
-    # Real demo clip parity check (0.0 max abs diff)
+    # Real demo clip parity check (0.0 max abs diff for both default MC-SLERP and SLERP ablation)
+    from nmr_live.codec import unpack_nmrl_with_motion
+    from nmr_live.runtime import interpolate_latents
+
     demo_raw = (Path(__file__).resolve().parents[1] / "assets" / "demos" / "alpine_lake.nmrl").read_bytes()
-    demo_z, _, _ = unpack_nmrl(demo_raw)
-    demo_expected = interpolate_latents_2x(demo_z)
-    demo_streamed = np.stack([c for _, c in iter_transformed_latent_chunks(demo_raw, slowmo_2x=True)], axis=2)
-    assert demo_streamed.shape == demo_expected.shape
-    assert float(np.max(np.abs(demo_streamed - demo_expected))) == 0.0
+    demo_z, _, _, demo_motions = unpack_nmrl_with_motion(demo_raw)
+    demo_expected_mc = interpolate_latents_2x(demo_z, mode="mc-slerp", motions=demo_motions)
+    demo_streamed_mc = np.stack([c for _, c in iter_transformed_latent_chunks(demo_raw, slowmo_2x=True)], axis=2)
+    assert demo_streamed_mc.shape == demo_expected_mc.shape
+    assert float(np.max(np.abs(demo_streamed_mc - demo_expected_mc))) == 0.0
+
+    demo_expected_slerp = interpolate_latents_2x(demo_z, mode="slerp")
+    demo_streamed_slerp = np.stack(
+        [c for _, c in iter_transformed_latent_chunks(demo_raw, slowmo_2x=True, interp_mode="slerp")], axis=2
+    )
+    assert demo_streamed_slerp.shape == demo_expected_slerp.shape
+    assert float(np.max(np.abs(demo_streamed_slerp - demo_expected_slerp))) == 0.0
+
+    demo_expected_4x = interpolate_latents(demo_z, factor=4, mode="mc-slerp", motions=demo_motions)
+    demo_streamed_4x = np.stack(
+        [c for _, c in iter_transformed_latent_chunks(demo_raw, slowmo_factor=4, interp_mode="mc-slerp")], axis=2
+    )
+    assert demo_streamed_4x.shape == demo_expected_4x.shape
+    assert float(np.max(np.abs(demo_streamed_4x - demo_expected_4x))) == 0.0
 
     # Single-chunk and 0-chunk streams must never call slerp_latent_pair
     slerp_calls = 0
