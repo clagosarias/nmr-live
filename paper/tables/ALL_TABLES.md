@@ -30,16 +30,16 @@
 | Phone Mode Direct | 133.24 | 30.0 | 1.60 | 16 MiB LRU |
 
 ## Table 4: WebTransport/MoQ Progressive vs. HTTP/TCP under WAN Loss
-| Tier | Profile | HTTP Stall | MoQ Stall | HTTP p95 | MoQ p95 | HTTP Steer p50 | MoQ Steer p50 | MoQ PSNR |
+| Tier | Profile | HTTP Stall | MoQ Stall | HTTP p95 | MoQ p95 | HTTP Steer p95 (1-way) | MoQ Steer p95 (1-way) | MoQ PSNR |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Q3 | WiFi Good (2M, 0.2%) | 0.3% | **0.0%** | 84 ms | **78 ms** | 37.0 ms | **10.0 ms** | 39.36 dB |
-| Q3 | LTE Urban (700k, 2%) | 17.8% | **4.1%** | 371 ms | **236 ms** | 102.3 ms | **22.9 ms** | 35.34 dB |
-| Q3 | LTE Congested (480k, 5%) | 82.6% | **26.8%** | 1879 ms | **622 ms** | 341.5 ms | **38.8 ms** | 31.22 dB |
-| Q3 | Cellular Poor (320k, 10%) | 100.0% | **88.5%** | 11203 ms | **2953 ms** | 1841.6 ms | **60.2 ms** | 31.13 dB |
-| Q5 | WiFi Good (2M, 0.2%) | 0.7% | **0.0%** | 152 ms | **141 ms** | 51.9 ms | **10.1 ms** | 45.67 dB |
-| Q5 | LTE Urban (700k, 2%) | 97.9% | **13.5%** | 1782 ms | **319 ms** | 291.1 ms | **22.7 ms** | 31.11 dB |
-| Q5 | LTE Congested (480k, 5%) | 100.0% | **85.9%** | 7151 ms | **1225 ms** | 1132.1 ms | **40.9 ms** | 31.45 dB |
-| Q5 | Cellular Poor (320k, 10%) | 100.0% | **100.0%** | 25048 ms | **7013 ms** | 3951.8 ms | **60.3 ms** | 31.45 dB |
+| Q3 | WiFi Good (2M, 0.2%) | 0.3% | **0.0%** | 84 ms | **78 ms** | 12.4 ms | **12.4 ms** | 39.36 dB |
+| Q3 | LTE Urban (700k, 2%) | 17.8% | **4.1%** | 371 ms | **236 ms** | 31.6 ms | **31.6 ms** | 35.34 dB |
+| Q3 | LTE Congested (480k, 5%) | 82.6% | **26.8%** | 1879 ms | **622 ms** | 58.1 ms | **58.1 ms** | 31.22 dB |
+| Q3 | Cellular Poor (320k, 10%) | 100.0% | **88.5%** | 11203 ms | **2953 ms** | 153.7 ms | **144.6 ms** | 31.13 dB |
+| Q5 | WiFi Good (2M, 0.2%) | 0.7% | **0.0%** | 152 ms | **141 ms** | 12.4 ms | **12.4 ms** | 45.67 dB |
+| Q5 | LTE Urban (700k, 2%) | 97.9% | **13.5%** | 1782 ms | **319 ms** | 31.6 ms | **31.6 ms** | 31.11 dB |
+| Q5 | LTE Congested (480k, 5%) | 100.0% | **85.9%** | 7151 ms | **1225 ms** | 58.1 ms | **58.1 ms** | 31.45 dB |
+| Q5 | Cellular Poor (320k, 10%) | 100.0% | **100.0%** | 25048 ms | **7013 ms** | 153.7 ms | **144.6 ms** | 31.45 dB |
 
 ## Table 5: M4 MLX Causal Sparse Attention
 | Res | Mode | KV % | Attn Speedup | 30L Block Speedup | Cosine Sim | Output PSNR |

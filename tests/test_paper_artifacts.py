@@ -82,3 +82,18 @@ def test_paper_manuscript_references_all_generated_tables() -> None:
     ):
         assert f"\\input{{tables/{name}}}" in tex, f"Missing Table {idx} input in manuscript"
         assert (PAPER_DIR / "tables" / name).is_file()
+
+
+def test_moq_wan_dataset_uses_matched_one_way_steering_latency() -> None:
+    """Guard against asymmetric RTT vs 1-way steering latency comparisons."""
+    for fname in ("moq_loss_bench_q3.json", "moq_loss_bench_q5.json"):
+        data = json.loads((PAPER_DIR / "data" / fname).read_text(encoding="utf-8"))
+        for pname, row in data["profiles"].items():
+            rtt = float(row["profile"]["rtt_ms"])
+            ht = row["http_tcp"]
+            mq = row["moq_progressive"]
+            # Both transports use matched 1-way propagation (~0.5 * RTT) on persistent connections
+            assert abs(ht["steer_p50_ms"] - 0.5 * rtt) <= 0.15 * rtt, f"{fname} {pname} HTTP steer p50 out of 1-way range"
+            assert abs(mq["steer_p50_ms"] - 0.5 * rtt) <= 0.15 * rtt, f"{fname} {pname} MoQ steer p50 out of 1-way range"
+            assert abs(ht["steer_p50_ms"] - mq["steer_p50_ms"]) <= 1.0, f"{fname} {pname} steer p50 mismatch"
+            assert mq["steer_p95_ms"] <= ht["steer_p95_ms"] + 0.5, f"{fname} {pname} MoQ steer p95 regressed"

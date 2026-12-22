@@ -272,7 +272,7 @@ def build_fig3_moq_wan(moq_q3: dict[str, Any], out_path: Path) -> None:
     w, h = 880, 350
     s = _svg_open(w, h, "WebTransport MoQ Progressive Tier-Dropping vs HTTP Chunked under WAN Packet Loss")
     s.append('<text x="24" y="26" class="title">Live WAN Resilience: WebTransport/MoQ Progressive Tracks vs. HTTP/TCP Chunked (Q3, 6-Clip Mean)</text>')
-    s.append('<text x="24" y="42" class="subtitle">Droppable Tier 1/2 QUIC tracks prevent stalls while unreliable datagrams eliminate TCP head-of-line steering lag</text>')
+    s.append('<text x="24" y="42" class="subtitle">Droppable Tier 1/2 QUIC tracks cut congested-LTE stalls (82.6% -&gt; 26.8%) and p95 frame latency (3.0x-3.8x)</text>')
 
     profs = [
         ("wifi_good", "WiFi\n0.2%"),
@@ -307,27 +307,27 @@ def build_fig3_moq_wan(moq_q3: dict[str, Any], out_path: Path) -> None:
         s.append(f'<text x="{gx:.1f}" y="{py + ph + 15}" text-anchor="middle" class="tick">{l1}</text>')
         s.append(f'<text x="{gx:.1f}" y="{py + ph + 26}" text-anchor="middle" class="tick">{l2} loss</text>')
 
-    # Right panel: Steer p50 latency (log scale 5 ms to 2500 ms)
+    # Right panel: Playback p95 frame latency (log scale 30 ms to 20000 ms)
     rx, ry, rw, rh = 500, 66, 356, 214
-    lmin, lmax = math.log10(5.0), math.log10(3000.0)
+    lmin, lmax = math.log10(30.0), math.log10(20000.0)
 
     def ry_log(ms: float) -> float:
-        lv = math.log10(max(5.0, ms))
+        lv = math.log10(max(30.0, ms))
         return ry + rh - ((lv - lmin) / (lmax - lmin)) * rh
 
     s.append(f'<rect x="{rx}" y="{ry}" width="{rw}" height="{rh}" fill="#F9FAFB" stroke="{C_GRID}"/>')
-    for yv in (10, 50, 200, 1000, 2500):
+    for yv in (50, 200, 1000, 5000, 15000):
         yy = ry_log(yv)
         s.append(f'<line x1="{rx}" y1="{yy:.1f}" x2="{rx + rw}" y2="{yy:.1f}" stroke="{C_GRID}" stroke-dasharray="3,3"/>')
         s.append(f'<text x="{rx - 8}" y="{yy + 3:.1f}" text-anchor="end" class="tick">{yv}</text>')
-    s.append(f'<text x="{rx - 44}" y="{ry + rh / 2:.1f}" text-anchor="middle" transform="rotate(-90 {rx - 44} {ry + rh / 2:.1f})" class="axis">Steer Latency p50 (ms, log)</text>')
+    s.append(f'<text x="{rx - 44}" y="{ry + rh / 2:.1f}" text-anchor="middle" transform="rotate(-90 {rx - 44} {ry + rh / 2:.1f})" class="axis">Frame Latency p95 (ms, log)</text>')
 
     rgw = rw / len(profs)
     for gi, (pkey, label) in enumerate(profs):
         gx = rx + gi * rgw + rgw / 2
         d = moq_q3["profiles"][pkey]
-        v_http = d["http_tcp"]["steer_p50_ms"]
-        v_moq = d["moq_progressive"]["steer_p50_ms"]
+        v_http = d["http_tcp"]["p95_latency_ms"]
+        v_moq = d["moq_progressive"]["p95_latency_ms"]
         for bi, (val, col) in enumerate([(v_http, C_VERMILION), (v_moq, C_TEAL)]):
             bx = gx - bw - 3 + bi * (bw + 6)
             by = ry_log(val)
@@ -621,14 +621,14 @@ def build_tables(
     t4_tex = [
         r"\begin{table*}[t]",
         r"\centering",
-        r"\caption{Emulated WAN / Cellular Packet-Loss Evaluation (6-clip mean, 3 seeds): HTTP/TCP Chunked vs. WebTransport/MoQ Progressive Tracks.}",
+        r"\caption{Emulated WAN / Cellular Packet-Loss Evaluation (6-clip mean, 3 seeds): HTTP/TCP Chunked vs. WebTransport/MoQ Progressive Tracks. Steering latency uses matched 1-way client$\to$server arrival on persistent connections (common random loss traces).}",
         r"\label{tab:moq-wan}",
         r"\begin{tabular}{llrrrrrrr}",
         r"\toprule",
-        r"Tier & Network Profile & HTTP Stall & MoQ Stall & HTTP p95 (ms) & MoQ p95 (ms) & HTTP Steer p50 & MoQ Steer p50 & MoQ PSNR (dB) \\",
+        r"Tier & Network Profile & HTTP Stall & MoQ Stall & HTTP p95 (ms) & MoQ p95 (ms) & HTTP Steer p95 & MoQ Steer p95 & MoQ PSNR (dB) \\",
         r"\midrule",
     ]
-    md_sections.append("\n## Table 4: WebTransport/MoQ Progressive vs. HTTP/TCP under WAN Loss\n| Tier | Profile | HTTP Stall | MoQ Stall | HTTP p95 | MoQ p95 | HTTP Steer p50 | MoQ Steer p50 | MoQ PSNR |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    md_sections.append("\n## Table 4: WebTransport/MoQ Progressive vs. HTTP/TCP under WAN Loss\n| Tier | Profile | HTTP Stall | MoQ Stall | HTTP p95 | MoQ p95 | HTTP Steer p95 (1-way) | MoQ Steer p95 (1-way) | MoQ PSNR |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for tname, dataset in [("Q3", moq_q3), ("Q5", moq_q5)]:
         if tname == "Q5":
             t4_tex.append(r"\midrule")
@@ -644,12 +644,12 @@ def build_tables(
             t4_tex.append(
                 f"{tname} & {plbl} & {ht['stall_rate_pct']:.1f}\\% & \\textbf{{{mq['stall_rate_pct']:.1f}\\%}} & "
                 f"{ht['p95_latency_ms']:.0f} & \\textbf{{{mq['p95_latency_ms']:.0f}}} & "
-                f"{ht['steer_p50_ms']:.1f} & \\textbf{{{mq['steer_p50_ms']:.1f}}} & {mq['psnr_db']:.2f} \\\\"
+                f"{ht['steer_p95_ms']:.1f} & \\textbf{{{mq['steer_p95_ms']:.1f}}} & {mq['psnr_db']:.2f} \\\\"
             )
             md_sections.append(
                 f"| {tname} | {_tex_to_md(plbl)} | {ht['stall_rate_pct']:.1f}% | **{mq['stall_rate_pct']:.1f}%** | "
                 f"{ht['p95_latency_ms']:.0f} ms | **{mq['p95_latency_ms']:.0f} ms** | "
-                f"{ht['steer_p50_ms']:.1f} ms | **{mq['steer_p50_ms']:.1f} ms** | {mq['psnr_db']:.2f} dB |"
+                f"{ht['steer_p95_ms']:.1f} ms | **{mq['steer_p95_ms']:.1f} ms** | {mq['psnr_db']:.2f} dB |"
             )
     t4_tex += [r"\bottomrule", r"\end{tabular}", r"\end{table*}"]
     outputs["table4_moq_wan.tex"] = "\n".join(t4_tex) + "\n"
