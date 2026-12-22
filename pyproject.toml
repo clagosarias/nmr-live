@@ -12,18 +12,39 @@ license-files = ["LICENSE"]
 authors = [{ name = "Cristian Lagos" }]
 requires-python = ">=3.11"
 dependencies = [
-    "huggingface-hub>=0.25.0",
-    "mlx>=0.22.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "numpy>=1.26.0",
-    "opencv-python>=4.9.0",
-    "safetensors>=0.4.3",
-    "torch>=2.3.0",
-    "transformers>=4.45.0",
-    "zstandard>=0.22.0",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0.0"]
+v1 = ["zstandard>=0.22.0"]
+mlx = [
+    "huggingface-hub>=0.25.0",
+    "mlx>=0.22.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "opencv-python>=4.9.0",
+    "safetensors>=0.4.3",
+]
+gen = [
+    "huggingface-hub>=0.25.0",
+    "safetensors>=0.4.3",
+    "torch>=2.3.0",
+    "transformers>=4.45.0",
+]
+remote = [
+    "aioquic>=1.2.0",
+    "cryptography>=42.0.0",
+]
+bench = [
+    "opencv-python>=4.9.0",
+    "zstandard>=0.22.0",
+]
+dev = [
+    "opencv-python>=4.9.0",
+    "pytest>=8.0.0",
+    "zstandard>=0.22.0",
+]
+all = [
+    "nmr-live[v1,mlx,gen,remote,bench]",
+]
 
 [project.urls]
 Homepage = "https://clagosarias.github.io/nmr-live/"

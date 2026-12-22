@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
-import zstandard as zstd
+
+if TYPE_CHECKING:
+    import zstandard as zstd
 
 from nmr_live._codec_wire import (
     QUALITY_TIERS_V2,
