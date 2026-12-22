@@ -26,8 +26,13 @@
 
 #if defined(__GNUC__) || defined(__clang__)
 #define NMR_API __attribute__((visibility("default")))
+#define NMR_ALWAYS_INLINE static inline __attribute__((always_inline))
+#elif defined(_MSC_VER)
+#define NMR_API
+#define NMR_ALWAYS_INLINE static __forceinline
 #else
 #define NMR_API
+#define NMR_ALWAYS_INLINE static inline
 #endif
 
 #if defined(__wasm__)
@@ -65,11 +70,6 @@
 #endif
 
 typedef void (*nmr_work_fn)(int tid, int n_threads, void *ctx);
-
-typedef struct {
-    uint32_t mult;
-    uint32_t shift;
-} RcpDiv;
 
 typedef struct {
     uint16_t p;
@@ -137,7 +137,8 @@ extern const uint8_t V3_SHIFT_LUT[32];
 extern const float s_d8[8][8];
 
 #if !defined(NMR_DECODER_ONLY)
-extern RcpDiv s_rcp_div[PROB_SCALE + 1];
+extern uint32_t s_rcp_mult[PROB_SCALE + 1];
+extern uint8_t s_rcp_shift[PROB_SCALE + 1];
 extern double s_freq_bits[PROB_SCALE + 1];
 #if !defined(NMR_DISABLE_LEGACY_V12)
 extern double s_eob_mean[128];
@@ -513,8 +514,7 @@ static inline void rans_enc_put(
         *(--(*ptr)) = (uint8_t)(s & 0xFFu);
         s >>= 8;
     }
-    RcpDiv d = s_rcp_div[freq];
-    uint32_t q = (uint32_t)(((uint64_t)s * (uint64_t)d.mult) >> d.shift);
+    uint32_t q = (uint32_t)(((uint64_t)s * (uint64_t)s_rcp_mult[freq]) >> s_rcp_shift[freq]);
     uint32_t r = s - q * (uint32_t)freq;
     *state = (q << PROB_BITS) + r + (uint32_t)start;
 }
