@@ -1,14 +1,16 @@
-// Static WGSL cross-browser portability linter (P5).
+// Static WGSL cross-browser portability linter (P5 + Phase 1.2).
 // Catches WebKit/Safari WGSL compiler pitfalls that Dawn silently permits:
 //   1. Missing `enable f16;` when f16 types or half literals are used
-//   2. Chained dynamic vector indexing (e.g. `buf[i][dynLane]`)
-//   3. Dynamic indexing into vector variables (`vecVar[loopVar]`)
-//   4. Runtime indexing into immutable `let arr = array<...>` (WebKit requires `var`)
-//   5. Missing `@compute @workgroup_size(...)` or unbalanced braces
+//   2. Missing `enable subgroups;` when subgroup builtins are used
+//   3. Chained dynamic vector indexing (e.g. `buf[i][dynLane]`)
+//   4. Dynamic indexing into vector variables (`vecVar[loopVar]`)
+//   5. Runtime indexing into immutable `let arr = array<...>` (WebKit requires `var`)
+//   6. Missing valid stage entry point (`@compute @workgroup_size(...)`, `@vertex`, or `@fragment`) or unbalanced braces
 
 import {realpathSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
-import {WGSL_SHADERS} from './src/lighttae_webgpu.js';
+import {WGSL_SHADERS, WGSL_OPTIONAL_SHADERS} from './src/lighttae_webgpu.js';
+import {WGSL_PRESENT_SHADERS} from './src/webgpu_present.js';
 import {PACK_RGBA8_WGSL} from './src/backends/ort_webgpu.js';
 
 function stripComments(src) {
@@ -35,9 +37,16 @@ export function lintWgslShader(name, rawCode) {
   }
   if (depth !== 0) errors.push(`${name}: unbalanced braces (depth=${depth})`);
 
-  // 2. Compute entry point check
-  if (!/@compute\s+@workgroup_size\s*\(/.test(code)) {
-    errors.push(`${name}: missing @compute @workgroup_size(...) entry point`);
+  // 2. Entry point check (supports @compute @workgroup_size(...), @vertex, and @fragment)
+  const hasComputeTag = /@compute\b/.test(code);
+  const hasComputeEntry = /@compute\s+@workgroup_size\s*\(/.test(code);
+  const hasVertexEntry = /@vertex\b/.test(code);
+  const hasFragmentEntry = /@fragment\b/.test(code);
+  if (hasComputeTag && !hasComputeEntry) {
+    errors.push(`${name}: @compute shader missing @workgroup_size(...)`);
+  }
+  if (!hasComputeEntry && !hasVertexEntry && !hasFragmentEntry) {
+    errors.push(`${name}: missing @compute @workgroup_size(...), @vertex, or @fragment entry point`);
   }
 
   // 3. f16 extension check
@@ -45,6 +54,13 @@ export function lintWgslShader(name, rawCode) {
   const hasEnableF16 = /\benable\s+f16\s*;/.test(code);
   if (usesF16 && !hasEnableF16) {
     errors.push(`${name}: uses f16 without 'enable f16;'`);
+  }
+
+  // 3b. subgroups extension check
+  const usesSubgroups = /\bsubgroup(?:Add|All|And|Any|Ballot|Broadcast|BroadcastFirst|Elect|ExclusiveAdd|ExclusiveMul|InclusiveAdd|InclusiveMul|Max|Min|Mul|Or|Shuffle|ShuffleDown|ShuffleUp|ShuffleXor|Xor)\s*\(/.test(code);
+  const hasEnableSubgroups = /\benable\s+subgroups\s*;/.test(code);
+  if (usesSubgroups && !hasEnableSubgroups) {
+    errors.push(`${name}: uses subgroup builtins without 'enable subgroups;'`);
   }
 
   // 4. Chained indexing `ident[...][...]` where second index is non-constant
@@ -89,7 +105,12 @@ export function lintWgslShader(name, rawCode) {
 }
 
 export function lintAllWgsl() {
-  const shaders = {...WGSL_SHADERS, PACK_RGBA8_WGSL};
+  const shaders = {
+    ...WGSL_SHADERS,
+    ...WGSL_OPTIONAL_SHADERS,
+    ...WGSL_PRESENT_SHADERS,
+    PACK_RGBA8_WGSL,
+  };
   const allErrors = [];
   for (const [name, code] of Object.entries(shaders)) {
     allErrors.push(...lintWgslShader(name, code));
