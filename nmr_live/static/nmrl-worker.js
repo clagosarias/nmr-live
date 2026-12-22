@@ -12,6 +12,7 @@ import {
 } from '/static/nmr2_unpacker.js';
 import {BackendSupervisor} from '/static/client-core/backends/supervisor.js';
 import {detectDefaultProfileName} from '/static/client-core/profiles.js';
+import {MoqLiveTransport} from '/static/client-core/transport_moq.js';
 import '/static/stream_framing.js';
 
 const { closeBitmaps, readLengthPrefixedStream } = globalThis.NmrStreamFraming;
@@ -25,6 +26,7 @@ let loadedModelKey = null;
 const rawCache = new Map();
 let activeCtrl = null;
 let activeStreamId = null;
+let activeMoqTransport = null;
 
 function loadLiveOrt() {
   if (!lazyOrtPromise) {
@@ -268,10 +270,96 @@ async function runClipDecode(msg, ctrl) {
 }
 
 async function runLiveDecode(msg, ctrl) {
-  const { streamId, url, modelUrl, nativeModelUrl = null } = msg;
+  const {
+    streamId,
+    url,
+    moqUrl = null,
+    certHashB64 = null,
+    steerUrl = '/api/live/steer',
+    tierWaitMs = 25,
+    targetMaxTier = 2,
+    modelUrl,
+    nativeModelUrl = null,
+  } = msg;
   const wasm = await ensureWasm();
   await ensureSession(modelUrl, nativeModelUrl);
   if (ctrl.signal.aborted || activeStreamId !== streamId) return;
+
+  if (moqUrl) {
+    let liveDecoder = null;
+    let chunkIdx = 0;
+    let currentMeta = null;
+    let blockBitmaps = [];
+    let blockDecodeMs = 0;
+    let expectedInBlock = 0;
+    let seenInBlock = 0;
+    const transport = new MoqLiveTransport({
+      moqUrl,
+      certHashB64,
+      httpUrl: url,
+      steerUrl,
+      tierWaitMs,
+      targetMaxTier,
+      onTransportMode(mode) {
+        self.postMessage({ type: 'live_transport', streamId, mode });
+      },
+      onInit(initSlice) {
+        if (liveDecoder) liveDecoder.dispose();
+        liveDecoder = createLiveDecoder(initSlice, wasm);
+        chunkIdx = 0;
+      },
+      onBlockMeta(meta) {
+        currentMeta = meta;
+        expectedInBlock = meta.chunk_count || (meta.chunk_sizes ? meta.chunk_sizes.length : 1);
+        seenInBlock = 0;
+        blockBitmaps = [];
+        blockDecodeMs = 0;
+      },
+      async onChunk(item) {
+        if (ctrl.signal.aborted || activeStreamId !== streamId || !liveDecoder) return;
+        const { lat_h, lat_w } = liveDecoder.header;
+        const z = liveDecoder.decodeChunk(item.chunkBytes, item.deliveredTier);
+        const stepRes = await decodeLatentStep(chunkIdx++, lat_h, lat_w, z);
+        blockDecodeMs += stepRes.decodeMs;
+        for (const b of stepRes.bitmaps) blockBitmaps.push(b);
+        seenInBlock++;
+        if (seenInBlock >= expectedInBlock) {
+          const toSend = blockBitmaps;
+          blockBitmaps = [];
+          self.postMessage(
+            {
+              type: 'live_block',
+              streamId,
+              header: { ...(currentMeta || {}), delivered_tier: item.deliveredTier },
+              bitmaps: toSend,
+              decodeMs: blockDecodeMs,
+            },
+            toSend,
+          );
+          blockDecodeMs = 0;
+        }
+      },
+      onSteerAck(ack) {
+        self.postMessage({ type: 'live_steer_ack', streamId, ack });
+      },
+      onDone(header) {
+        self.postMessage({ type: 'live_done', streamId, header });
+      },
+      onError(message) {
+        self.postMessage({ type: 'live_error', streamId, message });
+      },
+    });
+    activeMoqTransport = transport;
+    try {
+      await transport.connect(ctrl.signal);
+    } finally {
+      if (activeMoqTransport === transport) activeMoqTransport = null;
+      transport.close();
+      closeBitmaps(blockBitmaps);
+      if (liveDecoder) liveDecoder.dispose();
+    }
+    return;
+  }
 
   const resp = await fetch(url, { signal: ctrl.signal });
   if (!resp.ok || !resp.body) {
@@ -402,6 +490,10 @@ async function runLiveDecode(msg, ctrl) {
 }
 
 function abortCurrent() {
+  if (activeMoqTransport) {
+    try { activeMoqTransport.close(); } catch (_) {}
+    activeMoqTransport = null;
+  }
   if (activeCtrl) {
     try { activeCtrl.abort(); } catch (_) {}
     activeCtrl = null;
@@ -412,6 +504,18 @@ function abortCurrent() {
 self.onmessage = async (ev) => {
   const msg = ev && ev.data;
   if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'steer' && activeMoqTransport) {
+    try {
+      if (msg.action) {
+        await activeMoqTransport.sendCameraAction(msg.action);
+      } else if (msg.maxTier !== undefined) {
+        await activeMoqTransport.sendTierCap(msg.maxTier);
+      } else if (msg.prompt) {
+        await activeMoqTransport.sendSteerPrompt(msg.prompt, msg.transitionBlocks ?? 2);
+      }
+    } catch (_) {}
+    return;
+  }
   if (msg.type === 'abort') {
     if (msg.streamId === undefined || msg.streamId === activeStreamId) {
       abortCurrent();

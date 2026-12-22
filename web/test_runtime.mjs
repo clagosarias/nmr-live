@@ -14,6 +14,17 @@ import {
   resolveAccelMode,
 } from './src/lighttae_webgpu.js';
 import {lintAllWgsl, lintWgslShader} from './lint_wgsl.mjs';
+import {
+  MOQ_TRACK,
+  MOQ_CTRL,
+  MOQ_DGRAM,
+  packMoqObject,
+  unpackMoqObject,
+  packSteerDatagram,
+  unpackSteerDatagram,
+  MoqChunkReassembler,
+  MoqLiveTransport,
+} from './src/transport_moq.js';
 
 // 1. RuntimeProfile invariants (P3)
 assert.equal(resolveProfile('desktop'), PROFILES.desktop);
@@ -388,4 +399,164 @@ assert.equal(phonePolicy.outputBufferBytes(100), 100 * 4);
   await sup.shutdown();
 }
 
-console.log('All runtime architecture tests passed (profiles, PlaybackFSM, LatentStore MV/LRU, BackendSupervisor, ExecutionPolicy, Phase 1.2 accel/present, WGSL lint).');
+// ---------------------------------------------------------------------------
+// 7. Phase 3.2: WebTransport / MoQ progressive transport & HTTP fallback
+// ---------------------------------------------------------------------------
+{
+  // Framing roundtrip + fail-closed validation
+  const rawObj = packMoqObject({
+    trackId: MOQ_TRACK.TIER0_BASE,
+    subtype: 1,
+    groupId: 2,
+    objectId: 7,
+    payload: new Uint8Array([1, 2, 3, 4]),
+  });
+  const parsed = unpackMoqObject(rawObj);
+  assert.equal(parsed.trackId, MOQ_TRACK.TIER0_BASE);
+  assert.equal(parsed.groupId, 2);
+  assert.equal(parsed.objectId, 7);
+  assert.deepEqual([...parsed.payload], [1, 2, 3, 4]);
+  assert.throws(() => unpackMoqObject(rawObj.subarray(0, 8)));
+
+  const rawDg = packSteerDatagram(MOQ_DGRAM.PROMPT_STEER, {prompt: 'neon rain'}, {seq: 5, clientTsUs: 42000});
+  const dg = unpackSteerDatagram(rawDg);
+  assert.equal(dg.msgType, MOQ_DGRAM.PROMPT_STEER);
+  assert.equal(dg.seq, 5);
+  assert.equal(dg.clientTsUs, 42000n);
+  assert.equal(dg.body.prompt, 'neon rain');
+
+  // Reassembler: Full, Tier-2 drop, orphaned Tier-2 discard
+  const reasm = new MoqChunkReassembler({tierWaitMs: 20, targetMaxTier: 2});
+  const t0 = new Uint8Array([10, 11]);
+  const t1 = new Uint8Array([20, 21]);
+  const t2 = new Uint8Array([30, 31]);
+  assert.equal(reasm.ingest({trackId: MOQ_TRACK.TIER0_BASE, subtype: 1, groupId: 0, objectId: 0, payload: t0}, 0), null);
+  assert.equal(reasm.ingest({trackId: MOQ_TRACK.TIER1_MID, subtype: 1, groupId: 0, objectId: 0, payload: t1}, 2), null);
+  const full = reasm.ingest({trackId: MOQ_TRACK.TIER2_DETAIL, subtype: 1, groupId: 0, objectId: 0, payload: t2}, 4);
+  assert.equal(full.deliveredTier, 2);
+  assert.deepEqual([...full.chunkBytes], [10, 11, 20, 21, 30, 31]);
+
+  // Chunk 1 drops Tier 2 -> emits Tier 0+1 after deadline
+  assert.equal(reasm.ingest({trackId: MOQ_TRACK.TIER0_BASE, subtype: 1, groupId: 0, objectId: 1, payload: t0}, 100), null);
+  assert.equal(reasm.ingest({trackId: MOQ_TRACK.TIER1_MID, subtype: 1, groupId: 0, objectId: 1, payload: t1}, 105), null);
+  assert.equal(reasm.flushReady(115).length, 0);
+  const mid = reasm.flushReady(125);
+  assert.equal(mid.length, 1);
+  assert.equal(mid[0].deliveredTier, 1);
+  assert.deepEqual([...mid[0].chunkBytes], [10, 11, 20, 21]);
+
+  // Chunk 2 drops Tier 1 while Tier 2 arrives -> emits contiguous Tier 0, discards orphan
+  assert.equal(reasm.ingest({trackId: MOQ_TRACK.TIER0_BASE, subtype: 1, groupId: 0, objectId: 2, payload: t0}, 200), null);
+  assert.equal(reasm.ingest({trackId: MOQ_TRACK.TIER2_DETAIL, subtype: 1, groupId: 0, objectId: 2, payload: t2}, 204), null);
+  const baseOnly = reasm.flushReady(225);
+  assert.equal(baseOnly.length, 1);
+  assert.equal(baseOnly[0].deliveredTier, 0);
+  assert.deepEqual([...baseOnly[0].chunkBytes], [10, 11]);
+  assert.equal(reasm.lateOrOrphaned, 1);
+
+  // Mock WebTransport end-to-end stream + datagram steer
+  const sentDatagrams = [];
+  const makeUniStream = (bytes) => new ReadableStream({
+    start(ctrl) { ctrl.enqueue(bytes); ctrl.close(); },
+  });
+  const initPayload = new Uint8Array([2, 5, 16, 0x20]);
+  const donePayload = new TextEncoder().encode(JSON.stringify({type: 'done', name: 'live.nmrl'}));
+  const incomingObjs = [
+    packMoqObject({trackId: MOQ_TRACK.CONTROL, subtype: MOQ_CTRL.INIT, groupId: 0, objectId: 0, payload: initPayload}),
+    packMoqObject({trackId: MOQ_TRACK.TIER0_BASE, subtype: 1, groupId: 0, objectId: 0, payload: t0}),
+    packMoqObject({trackId: MOQ_TRACK.TIER1_MID, subtype: 1, groupId: 0, objectId: 0, payload: t1}),
+    packMoqObject({trackId: MOQ_TRACK.CONTROL, subtype: MOQ_CTRL.DONE, groupId: 0, objectId: 0, payload: donePayload}),
+  ];
+  let mockWtInstance = null;
+  class MockWebTransport {
+    constructor(url, opts) {
+      this.url = url;
+      this.opts = opts;
+      this.ready = Promise.resolve();
+      this.datagrams = {
+        writable: new WritableStream({write(chunk) { sentDatagrams.push(chunk); }}),
+      };
+      this.incomingUnidirectionalStreams = new ReadableStream({
+        start(ctrl) {
+          for (const b of incomingObjs) ctrl.enqueue(makeUniStream(b));
+          ctrl.close();
+        },
+      });
+      mockWtInstance = this;
+    }
+    close() {}
+  }
+
+  let gotMode = null;
+  let gotInit = null;
+  const gotChunks = [];
+  let gotDone = null;
+  const tr = new MoqLiveTransport({
+    moqUrl: 'https://127.0.0.1:4433/moq',
+    certHashB64: Buffer.from(new Uint8Array(32).fill(7)).toString('base64'),
+    tierWaitMs: 5,
+    WebTransportCtor: MockWebTransport,
+    onTransportMode: (m) => { gotMode = m; },
+    onInit: async (b) => {
+      gotInit = b;
+      await tr.sendSteerPrompt('snowy mountains', 3);
+      await tr.sendCameraAction({dx: 0.5});
+    },
+    onChunk: (c) => { gotChunks.push(c); },
+    onDone: (d) => { gotDone = d; },
+  });
+  await tr.connect();
+  assert.equal(gotMode, 'webtransport-moq');
+  assert.equal(mockWtInstance.opts.serverCertificateHashes[0].value.byteLength, 32);
+  assert.deepEqual([...gotInit], [2, 5, 16, 0x20]);
+  assert.equal(gotChunks.length, 1);
+  assert.equal(gotChunks[0].deliveredTier, 1);
+  assert.equal(gotDone.name, 'live.nmrl');
+  assert.equal(sentDatagrams.length, 2);
+  assert.equal(unpackSteerDatagram(sentDatagrams[0]).body.prompt, 'snowy mountains');
+  assert.equal(unpackSteerDatagram(sentDatagrams[1]).body.dx, 0.5);
+
+  // Automatic fallback to HTTP chunked stream when WebTransport fails
+  class FailingWebTransport {
+    constructor() { this.ready = Promise.reject(new Error('UDP blocked')); }
+    close() {}
+  }
+  const packHttpPkt = (hdrObj, bodyBytes = new Uint8Array(0)) => {
+    const hb = new TextEncoder().encode(JSON.stringify(hdrObj));
+    const out = new Uint8Array(4 + hb.byteLength + bodyBytes.byteLength);
+    new DataView(out.buffer).setUint32(0, hb.byteLength, false);
+    out.set(hb, 4);
+    out.set(bodyBytes, 4 + hb.byteLength);
+    return out;
+  };
+  const httpStreamBytes = new Uint8Array([
+    ...packHttpPkt({type: 'init', init_size: 4}, initPayload),
+    ...packHttpPkt({type: 'block', block_idx: 0, chunk_sizes: [2]}, t0),
+    ...packHttpPkt({type: 'done', name: 'fb.nmrl'}),
+  ]);
+  let fbMode = null;
+  const fbChunks = [];
+  let fbDone = null;
+  const fbTr = new MoqLiveTransport({
+    moqUrl: 'https://127.0.0.1:4433/moq',
+    httpUrl: '/api/live/stream/nmrl',
+    WebTransportCtor: FailingWebTransport,
+    fetchFn: async () => ({
+      ok: true,
+      status: 200,
+      body: new ReadableStream({
+        start(ctrl) { ctrl.enqueue(httpStreamBytes); ctrl.close(); },
+      }),
+    }),
+    onTransportMode: (m) => { fbMode = m; },
+    onChunk: (c) => { fbChunks.push(c); },
+    onDone: (d) => { fbDone = d; },
+  });
+  await fbTr.connect();
+  assert.equal(fbMode, 'http-chunked');
+  assert.equal(fbChunks.length, 1);
+  assert.deepEqual([...fbChunks[0].chunkBytes], [10, 11]);
+  assert.equal(fbDone.name, 'fb.nmrl');
+}
+
+console.log('All runtime architecture tests passed (profiles, PlaybackFSM, LatentStore MV/LRU, BackendSupervisor, ExecutionPolicy, Phase 1.2 accel/present, WGSL lint, Phase 3.2 MoQ transport).');
