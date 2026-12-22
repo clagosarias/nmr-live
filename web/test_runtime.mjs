@@ -767,6 +767,160 @@ assert.equal(phonePolicy.outputBufferBytes(100), 100 * 4);
   assert.equal(el._dispatched.some(e => e.type === 'nmr-pause'), true);
   el.disconnectedCallback();
   assert.equal(el.player, null);
+
+  // Real end-to-end integration tests (no invented mock method names):
+  // (a) NmrPlayer.load() & NmrPlayer.morph() -> real LatentStore -> real readStream (unknown size) -> real WASM
+  const wasmPath2 = fileURLToPath(new URL('./build/nmr_wasm.js', import.meta.url));
+  const demoPathA = fileURLToPath(new URL('../assets/demos/alpine_lake.nmrl', import.meta.url));
+  const demoPathB = fileURLToPath(new URL('../assets/demos/bioluminescent_waves.nmrl', import.meta.url));
+  if (existsSync(wasmPath2) && existsSync(demoPathA) && existsSync(demoPathB)) {
+    const {default: initWasm2} = await import(wasmPath2);
+    const {createLiveDecoder} = await import('./src/nmr2_unpacker.js');
+    const wasm2 = await initWasm2();
+    const bytesA = readFileSync(demoPathA);
+    const bytesB = readFileSync(demoPathB);
+    const origFetch = globalThis.fetch;
+    const makeChunkedStream = (buf, chunkSize = 16384) => new ReadableStream({
+      start(ctrl) {
+        for (let off = 0; off < buf.byteLength; off += chunkSize) {
+          ctrl.enqueue(new Uint8Array(buf.buffer, buf.byteOffset + off, Math.min(chunkSize, buf.byteLength - off)));
+        }
+        ctrl.close();
+      },
+    });
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.endsWith('alpine_lake.nmrl')) {
+        return {ok: true, body: makeChunkedStream(bytesA, 16384)};
+      }
+      if (u.endsWith('bioluminescent_waves.nmrl')) {
+        return {ok: true, body: makeChunkedStream(bytesB, 16384)};
+      }
+      return {ok: false, status: 404};
+    };
+    try {
+      let workerRef = null;
+      class RealStoreWorker {
+        constructor() {
+          workerRef = this;
+          this.onmessage = null;
+          this.store = new LatentStore({
+            getWasm: async () => wasm2,
+            postMessage: msg => this.onmessage?.({data: msg}),
+            profile: 'desktop',
+          });
+        }
+        postMessage(msg) {
+          if (msg.type === 'init') {
+            this.onmessage?.({data: {type: 'ready', gpu: false, native: false, phoneMode: false}});
+          } else if (msg.type === 'load') {
+            this.store.handleLoad(msg);
+          } else if (msg.type === 'prepare') {
+            this.store.handlePrepare(msg);
+          } else if (msg.type === 'morph') {
+            this.store.handleMorph(msg);
+          }
+        }
+        terminate() {}
+      }
+      const realEvents = [];
+      const realPlayer = new sdk.NmrPlayer({
+        canvas: {},
+        WorkerCtor: RealStoreWorker,
+        displayFn: mockDisplay,
+        raf: () => 1,
+        cancelRaf: () => {},
+      });
+      realPlayer.on('loaded', d => realEvents.push(['loaded', d]));
+      realPlayer.on('error', d => realEvents.push(['error', d]));
+
+      // Load WITHOUT supplying bytes (regression test for unknown-length readStream)
+      await realPlayer.load('/demos/alpine_lake.nmrl');
+      await workerRef.store.workChain;
+      assert.equal(realEvents.some(e => e[0] === 'error'), false, 'NmrPlayer.load() without bytes must not error');
+      const loadedEv = realEvents.find(e => e[0] === 'loaded');
+      assert.ok(loadedEv, 'NmrPlayer.load() must emit loaded event');
+      assert.equal(loadedEv[1].clip.bytes, bytesA.byteLength);
+      assert.equal(loadedEv[1].clip.chunks, 17);
+
+      // Morph WITHOUT supplying bytes (regression test for LatentStore.handleMorph schema)
+      realEvents.length = 0;
+      await realPlayer.morph('/demos/alpine_lake.nmrl', '/demos/bioluminescent_waves.nmrl', {transitionChunks: 2});
+      await workerRef.store.workChain;
+      assert.equal(realEvents.some(e => e[0] === 'error'), false, 'NmrPlayer.morph() must match LatentStore.handleMorph schema');
+      assert.equal(realEvents.some(e => e[0] === 'loaded'), true, 'NmrPlayer.morph() must complete cleanly');
+      realPlayer.destroy();
+
+      // (b) NmrPlayer.connectLive() with REAL MoqLiveTransport + steer() + setMaxTier()
+      const steerRequests = [];
+      const livePosted = [];
+      class LiveCaptureWorker {
+        constructor() { this.onmessage = null; }
+        postMessage(msg) { livePosted.push(msg); }
+        terminate() {}
+      }
+      const realLivePlayer = new sdk.NmrPlayer({
+        canvas: {},
+        WorkerCtor: LiveCaptureWorker,
+        displayFn: mockDisplay,
+        TransportCtor: MoqLiveTransport,
+        fetchFn: async (url, init = {}) => {
+          const u = String(url);
+          if (u.endsWith('/api/live/transport')) {
+            return {
+              ok: true,
+              async json() {
+                return {
+                  moq_available: false,
+                  http_nmrl_url: '/api/live/stream/nmrl',
+                  http_steer_url: '/api/live/steer',
+                };
+              },
+            };
+          }
+          if (u.endsWith('/api/live/stream/nmrl')) {
+            const doneHdr = new TextEncoder().encode(JSON.stringify({type: 'done'}));
+            const frame = new Uint8Array(4 + doneHdr.byteLength);
+            new DataView(frame.buffer).setUint32(0, doneHdr.byteLength, false);
+            frame.set(doneHdr, 4);
+            return {
+              ok: true,
+              body: new ReadableStream({
+                start(ctrl) {
+                  ctrl.enqueue(frame);
+                  ctrl.close();
+                },
+              }),
+            };
+          }
+          if (u.endsWith('/api/live/steer')) {
+            steerRequests.push(JSON.parse(init.body));
+            return {ok: true, async json() { return {status: 'queued'}; }};
+          }
+          return {ok: false, status: 404};
+        },
+        raf: () => 1,
+        cancelRaf: () => {},
+      });
+      await realLivePlayer.connectLive('http://127.0.0.1:8766', {maxTier: 1});
+      assert.equal(realLivePlayer._liveTransport.reassembler.targetMaxTier, 1, 'connectLive must forward targetMaxTier');
+      await realLivePlayer.steer({prompt: 'northern lights', action: {dx: 0.25}});
+      assert.equal(steerRequests.length, 2, 'NmrPlayer.steer() must call MoqLiveTransport.sendSteerPrompt & sendCameraAction');
+      assert.equal(steerRequests[0].prompt, 'northern lights');
+      assert.deepEqual(steerRequests[1].action, {dx: 0.25});
+      realLivePlayer.setMaxTier(0);
+      assert.equal(realLivePlayer._liveTransport.reassembler.targetMaxTier, 0, 'setMaxTier must invoke MoqLiveTransport.sendTierCap');
+      realLivePlayer.destroy();
+
+      // (c) Verify decoder.js uses dispose() (not free()) and numeric maxTier (not {maxTier})
+      const decoderSrc = readFileSync(fileURLToPath(new URL('./src/decoder.js', import.meta.url)), 'utf8');
+      assert.equal(decoderSrc.includes('liveDecoder.free('), false, 'decoder.js must call liveDecoder.dispose(), not free()');
+      assert.equal(decoderSrc.includes('decodeChunk(chunkBytes, {maxTier})'), false, 'decoder.js must pass numeric maxTier');
+      assert.equal(typeof createLiveDecoder, 'function');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }
 }
 
 console.log('All runtime architecture tests passed (profiles, PlaybackFSM, LatentStore MV/LRU, BackendSupervisor, ExecutionPolicy, Phase 1.2 accel/present, WGSL lint, Phase 3.2 MoQ transport, Phase 4.2 @nmr-live/player & <nmr-video>).');

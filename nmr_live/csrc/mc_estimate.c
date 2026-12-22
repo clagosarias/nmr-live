@@ -213,7 +213,9 @@ static inline float mc_sse_qp_16_interior(
     int32_t y0_base,
     int32_t x0_base,
     int32_t ry,
-    int32_t rx
+    int32_t rx,
+    float best_cost,
+    float pen
 ) {
     const size_t prev_row_floats = (size_t)prev_stride * 16u;
     const size_t cur_row_floats = (size_t)w * 16u;
@@ -235,6 +237,12 @@ static inline float mc_sse_qp_16_interior(
                     acc_lo = MC_FMADD_PS(d0, d0, acc_lo);
                     acc_hi = MC_FMADD_PS(d1, d1, acc_hi);
                 }
+                if (dy + 1 < ny) {
+                    float partial = mc_hsum_avx2(_mm256_add_ps(acc_lo, acc_hi));
+                    if (partial + pen > best_cost) {
+                        return partial;
+                    }
+                }
             }
         } else {
             const float wx1 = 0.25f * (float)rx;
@@ -251,6 +259,12 @@ static inline float mc_sse_qp_16_interior(
                     __m256 d1 = _mm256_sub_ps(_mm256_loadu_ps(cp + 8), pred1);
                     acc_lo = MC_FMADD_PS(d0, d0, acc_lo);
                     acc_hi = MC_FMADD_PS(d1, d1, acc_hi);
+                }
+                if (dy + 1 < ny) {
+                    float partial = mc_hsum_avx2(_mm256_add_ps(acc_lo, acc_hi));
+                    if (partial + pen > best_cost) {
+                        return partial;
+                    }
                 }
             }
         }
@@ -271,6 +285,12 @@ static inline float mc_sse_qp_16_interior(
                     __m256 d1 = _mm256_sub_ps(_mm256_loadu_ps(cp + 8), pred1);
                     acc_lo = MC_FMADD_PS(d0, d0, acc_lo);
                     acc_hi = MC_FMADD_PS(d1, d1, acc_hi);
+                }
+                if (dy + 1 < ny) {
+                    float partial = mc_hsum_avx2(_mm256_add_ps(acc_lo, acc_hi));
+                    if (partial + pen > best_cost) {
+                        return partial;
+                    }
                 }
             }
         } else {
@@ -294,6 +314,12 @@ static inline float mc_sse_qp_16_interior(
                     __m256 pred1 = MC_FMADD_PS(vwy1, bot1, _mm256_mul_ps(vwy0, top1));
                     __m256 d1 = _mm256_sub_ps(_mm256_loadu_ps(cp + 8), pred1);
                     acc_hi = MC_FMADD_PS(d1, d1, acc_hi);
+                }
+                if (dy + 1 < ny) {
+                    float partial = mc_hsum_avx2(_mm256_add_ps(acc_lo, acc_hi));
+                    if (partial + pen > best_cost) {
+                        return partial;
+                    }
                 }
             }
         }
@@ -320,6 +346,12 @@ static inline float mc_sse_qp_16_interior(
                     acc2 = MC_NEON_FMA(acc2, d2, d2);
                     acc3 = MC_NEON_FMA(acc3, d3, d3);
                 }
+                if (dy + 1 < ny) {
+                    float partial = mc_hsum_neon(vaddq_f32(vaddq_f32(acc0, acc1), vaddq_f32(acc2, acc3)));
+                    if (partial + pen > best_cost) {
+                        return partial;
+                    }
+                }
             }
         } else {
             const float wx1 = 0.25f * (float)rx;
@@ -342,6 +374,12 @@ static inline float mc_sse_qp_16_interior(
                     acc1 = MC_NEON_FMA(acc1, d1, d1);
                     acc2 = MC_NEON_FMA(acc2, d2, d2);
                     acc3 = MC_NEON_FMA(acc3, d3, d3);
+                }
+                if (dy + 1 < ny) {
+                    float partial = mc_hsum_neon(vaddq_f32(vaddq_f32(acc0, acc1), vaddq_f32(acc2, acc3)));
+                    if (partial + pen > best_cost) {
+                        return partial;
+                    }
                 }
             }
         }
@@ -368,6 +406,12 @@ static inline float mc_sse_qp_16_interior(
                     acc1 = MC_NEON_FMA(acc1, d1, d1);
                     acc2 = MC_NEON_FMA(acc2, d2, d2);
                     acc3 = MC_NEON_FMA(acc3, d3, d3);
+                }
+                if (dy + 1 < ny) {
+                    float partial = mc_hsum_neon(vaddq_f32(vaddq_f32(acc0, acc1), vaddq_f32(acc2, acc3)));
+                    if (partial + pen > best_cost) {
+                        return partial;
+                    }
                 }
             }
         } else {
@@ -399,6 +443,12 @@ static inline float mc_sse_qp_16_interior(
                     float32x4_t b3 = MC_NEON_FMA(vmulq_f32(vwx0, vld1q_f32(p10 + 12)), vwx1, vld1q_f32(p10 + 28));
                     float32x4_t d3 = vsubq_f32(vld1q_f32(cp + 12), MC_NEON_FMA(vmulq_f32(vwy0, t3), vwy1, b3));
                     acc3 = MC_NEON_FMA(acc3, d3, d3);
+                }
+                if (dy + 1 < ny) {
+                    float partial = mc_hsum_neon(vaddq_f32(vaddq_f32(acc0, acc1), vaddq_f32(acc2, acc3)));
+                    if (partial + pen > best_cost) {
+                        return partial;
+                    }
                 }
             }
         }
@@ -478,7 +528,10 @@ static inline float mc_subpel_block_sse(
     int32_t mvx,
     int32_t subpel_scale,
     int32_t max_sy,
-    int32_t max_sx
+    int32_t max_sx,
+    float best_cost,
+    float pen,
+    int strict_gt
 ) {
 #if defined(__AVX2__) || defined(__ARM_NEON)
     if (subpel_scale == 4 && c == 16) {
@@ -495,7 +548,7 @@ static inline float mc_subpel_block_sse(
                 int32_t x0_base = sx_first >> 2;
                 int32_t ry = sy_first & 3;
                 int32_t rx = sx_first & 3;
-                if (y0_base + ny < h && x0_base + nx < w) {
+                if (y0_base + ny - (ry == 0) < h && x0_base + nx - (rx == 0) < w) {
                     return mc_sse_qp_16_interior(
                         prev_hwc,
                         prev_stride,
@@ -508,7 +561,9 @@ static inline float mc_subpel_block_sse(
                         y0_base,
                         x0_base,
                         ry,
-                        rx
+                        rx,
+                        best_cost,
+                        pen
                     );
                 }
             }
@@ -546,6 +601,12 @@ static inline float mc_subpel_block_sse(
                 } else {
                     sse += mc_sq_diff_qp_px(cur_px, prev_hwc, prev_stride, c, y0, y1, x0, x1, ry, rx);
                 }
+            }
+        }
+        if (y + 1 < y_end) {
+            float partial = (c == 16) ? mc_hsum16(acc) : sse;
+            if (strict_gt ? (partial + pen > best_cost) : (partial + pen >= best_cost)) {
+                return partial;
             }
         }
     }
@@ -591,50 +652,82 @@ static inline void mc_refine_halfpel_block(
 
     for (int32_t st = 0; st < n_stages; ++st) {
         const int32_t step = steps[st];
-        float best_cost = INFINITY;
-        float best_sse = 0.0f;
+        int32_t c_diff_y = cur_cy - pred_y;
+        int32_t c_abs_dy = c_diff_y < 0 ? -c_diff_y : c_diff_y;
+        int32_t c_diff_x = cur_cx - pred_x;
+        int32_t c_abs_dx = c_diff_x < 0 ? -c_diff_x : c_diff_x;
+        float best_sse = (st > 0 || init_sse >= 0.0f)
+            ? final_sse
+            : mc_subpel_block_sse(
+                  prev_hwc,
+                  prev_stride,
+                  cur_hwc,
+                  c,
+                  h,
+                  w,
+                  y_start,
+                  y_end,
+                  x_start,
+                  x_end,
+                  cur_cy,
+                  cur_cx,
+                  subpel_scale,
+                  max_sy,
+                  max_sx,
+                  INFINITY,
+                  0.0f,
+                  0
+              );
+        float best_cost = best_sse + mv_w * (float)(c_abs_dy + c_abs_dx);
         int32_t best_mvy = cur_cy;
         int32_t best_mvx = cur_cx;
+        int best_is_center = 1;
 
         for (int32_t ddy = -step; ddy <= step; ddy += step) {
             int32_t mvy = cur_cy + ddy;
             int32_t diff_y = mvy - pred_y;
             int32_t abs_dy = diff_y < 0 ? -diff_y : diff_y;
             for (int32_t ddx = -step; ddx <= step; ddx += step) {
+                if (ddy == 0 && ddx == 0) continue;
                 int32_t mvx = cur_cx + ddx;
                 int32_t diff_x = mvx - pred_x;
                 int32_t abs_dx = diff_x < 0 ? -diff_x : diff_x;
-                float sse = 0.0f;
+                float pen = mv_w * (float)(abs_dy + abs_dx);
+                int is_pre = (ddy < 0) || (ddy == 0 && ddx < 0);
+                int can_tie = is_pre && best_is_center;
 
-                if (ddy == 0 && ddx == 0 && (st > 0 || init_sse >= 0.0f)) {
-                    sse = final_sse;
-                } else {
-                    sse = mc_subpel_block_sse(
-                        prev_hwc,
-                        prev_stride,
-                        cur_hwc,
-                        c,
-                        h,
-                        w,
-                        y_start,
-                        y_end,
-                        x_start,
-                        x_end,
-                        mvy,
-                        mvx,
-                        subpel_scale,
-                        max_sy,
-                        max_sx
-                    );
+                if (can_tie ? (pen > best_cost) : (pen >= best_cost)) {
+                    continue;
                 }
 
-                float pen = mv_w * (float)(abs_dy + abs_dx);
+                float sse = mc_subpel_block_sse(
+                    prev_hwc,
+                    prev_stride,
+                    cur_hwc,
+                    c,
+                    h,
+                    w,
+                    y_start,
+                    y_end,
+                    x_start,
+                    x_end,
+                    mvy,
+                    mvx,
+                    subpel_scale,
+                    max_sy,
+                    max_sx,
+                    best_cost,
+                    pen,
+                    can_tie
+                );
+
                 float cost = sse + pen;
-                if (cost < best_cost) {
+                if (cost < best_cost || (can_tie && cost == best_cost)) {
                     best_cost = cost;
                     best_sse = sse;
                     best_mvy = mvy;
                     best_mvx = mvx;
+                    best_is_center = 0;
                 }
             }
         }
@@ -646,54 +739,6 @@ static inline void mc_refine_halfpel_block(
     *out_mvy = (int8_t)cur_cy;
     *out_mvx = (int8_t)cur_cx;
     *out_sse = final_sse;
-}
-
-static void mc_refine_halfpel_grid(
-    const float *prev_hwc,
-    int32_t prev_stride,
-    const float *cur_hwc,
-    int32_t c,
-    int32_t h,
-    int32_t w,
-    int32_t blk_sz,
-    int32_t gh_b,
-    int32_t gw_b,
-    const int32_t *coarse_mv_y,
-    const int32_t *coarse_mv_x,
-    const float *init_sse,
-    const int32_t *pred_mv_y,
-    const int32_t *pred_mv_x,
-    float mv_w,
-    int32_t subpel_scale,
-    int8_t *mvs_out,
-    float *sse_out
-) {
-    for (int32_t bi = 0; bi < gh_b; ++bi) {
-        for (int32_t bj = 0; bj < gw_b; ++bj) {
-            int32_t idx = bi * gw_b + bj;
-            mc_refine_halfpel_block(
-                prev_hwc,
-                prev_stride,
-                cur_hwc,
-                c,
-                h,
-                w,
-                blk_sz,
-                bi,
-                bj,
-                coarse_mv_y[idx],
-                coarse_mv_x[idx],
-                init_sse ? init_sse[idx] : -1.0f,
-                pred_mv_y ? pred_mv_y[idx] : 0,
-                pred_mv_x ? pred_mv_x[idx] : 0,
-                mv_w,
-                subpel_scale,
-                &mvs_out[idx * 2 + 0],
-                &mvs_out[idx * 2 + 1],
-                &sse_out[idx]
-            );
-        }
-    }
 }
 
 
@@ -735,9 +780,16 @@ static void mc_phase1_strip_worker(int tid, int n_threads, void *vctx) {
     int32_t bi4_end = (int32_t)(((int64_t)(tid + 1) * (int64_t)gh4) / (int64_t)n_threads);
 
     /* Tiled loop nest: bi4 outer -> dy middle -> bj4 inner -> dx innermost (4-dx SIMD) */
+    const size_t n_mv = (size_t)n_side * (size_t)n_side;
     for (int32_t bi4 = bi4_start; bi4 < bi4_end; ++bi4) {
         int32_t y_start = bi4 * 4;
-        if (y_start >= h) break;
+        if (y_start >= h) {
+            size_t row_off = (size_t)bi4 * (size_t)gw4;
+            for (size_t mv_idx = 0; mv_idx < n_mv; ++mv_idx) {
+                memset(s4_all + mv_idx * n4 + row_off, 0, (size_t)gw4 * sizeof(float));
+            }
+            continue;
+        }
         int32_t y_end = y_start + 4;
         if (y_end > h) y_end = h;
 
@@ -745,10 +797,15 @@ static void mc_phase1_strip_worker(int tid, int n_threads, void *vctx) {
             size_t mv_row_base = (size_t)(dy + sr) * (size_t)n_side;
             for (int32_t bj4 = 0; bj4 < gw4; ++bj4) {
                 int32_t x_start = bj4 * 4;
-                if (x_start >= w) break;
+                size_t idx4 = (size_t)bi4 * (size_t)gw4 + (size_t)bj4;
+                if (x_start >= w) {
+                    for (int32_t dx_i = 0; dx_i < n_side; ++dx_i) {
+                        s4_all[(mv_row_base + (size_t)dx_i) * n4 + idx4] = 0.0f;
+                    }
+                    continue;
+                }
                 int32_t x_end = x_start + 4;
                 if (x_end > w) x_end = w;
-                size_t idx4 = (size_t)bi4 * (size_t)gw4 + (size_t)bj4;
 
                 int32_t dx = -sr;
 #if defined(__AVX2__)
@@ -783,6 +840,23 @@ static void mc_phase1_strip_worker(int tid, int n_threads, void *vctx) {
                     s4_all[(mv_row_base + dx_off + 1u) * n4 + idx4] = mc_hsum_avx2(acc1);
                     s4_all[(mv_row_base + dx_off + 2u) * n4 + idx4] = mc_hsum_avx2(acc2);
                     s4_all[(mv_row_base + dx_off + 3u) * n4 + idx4] = mc_hsum_avx2(acc3);
+                }
+                for (; dx <= sr; ++dx) {
+                    __m256 acc0 = _mm256_setzero_ps();
+                    size_t dx_off = (size_t)(dx + sr);
+                    for (int32_t y = y_start; y < y_end; ++y) {
+                        const float *cur_row = cur_hwc + (size_t)y * (size_t)w * 16u;
+                        const float *prev_row = prev_pad + ((size_t)(y + dy + sr) * (size_t)pad_w + dx_off) * 16u;
+                        for (int32_t x = x_start; x < x_end; ++x) {
+                            const float *cp = cur_row + (size_t)x * 16u;
+                            const float *pp = prev_row + (size_t)x * 16u;
+                            __m256 d0 = _mm256_sub_ps(_mm256_loadu_ps(cp), _mm256_loadu_ps(pp));
+                            acc0 = MC_FMADD_PS(d0, d0, acc0);
+                            __m256 d1 = _mm256_sub_ps(_mm256_loadu_ps(cp + 8), _mm256_loadu_ps(pp + 8));
+                            acc0 = MC_FMADD_PS(d1, d1, acc0);
+                        }
+                    }
+                    s4_all[(mv_row_base + dx_off) * n4 + idx4] = mc_hsum_avx2(acc0);
                 }
 #elif defined(__ARM_NEON)
                 for (; dx + 3 <= sr; dx += 4) {
@@ -827,8 +901,26 @@ static void mc_phase1_strip_worker(int tid, int n_threads, void *vctx) {
                     s4_all[(mv_row_base + dx_off + 2u) * n4 + idx4] = mc_hsum_neon(acc2);
                     s4_all[(mv_row_base + dx_off + 3u) * n4 + idx4] = mc_hsum_neon(acc3);
                 }
-#endif
-                /* Portable C99 scalar tail for remaining dx shifts */
+                for (; dx <= sr; ++dx) {
+                    float32x4_t acc0 = vdupq_n_f32(0.0f);
+                    size_t dx_off = (size_t)(dx + sr);
+                    for (int32_t y = y_start; y < y_end; ++y) {
+                        const float *cur_row = cur_hwc + (size_t)y * (size_t)w * 16u;
+                        const float *prev_row = prev_pad + ((size_t)(y + dy + sr) * (size_t)pad_w + dx_off) * 16u;
+                        for (int32_t x = x_start; x < x_end; ++x) {
+                            const float *cp = cur_row + (size_t)x * 16u;
+                            const float *pp = prev_row + (size_t)x * 16u;
+                            float32x4_t d;
+                            d = vsubq_f32(vld1q_f32(cp + 0), vld1q_f32(pp + 0));   acc0 = MC_NEON_FMA(acc0, d, d);
+                            d = vsubq_f32(vld1q_f32(cp + 4), vld1q_f32(pp + 4));   acc0 = MC_NEON_FMA(acc0, d, d);
+                            d = vsubq_f32(vld1q_f32(cp + 8), vld1q_f32(pp + 8));   acc0 = MC_NEON_FMA(acc0, d, d);
+                            d = vsubq_f32(vld1q_f32(cp + 12), vld1q_f32(pp + 12)); acc0 = MC_NEON_FMA(acc0, d, d);
+                        }
+                    }
+                    s4_all[(mv_row_base + dx_off) * n4 + idx4] = mc_hsum_neon(acc0);
+                }
+#else
+                /* Portable C99 scalar fallback for all dx shifts */
                 for (; dx <= sr; ++dx) {
                     float acc[16] = {0.0f};
                     size_t dx_off = (size_t)(dx + sr);
@@ -845,10 +937,265 @@ static void mc_phase1_strip_worker(int tid, int n_threads, void *vctx) {
                     }
                     s4_all[(mv_row_base + dx_off) * n4 + idx4] = mc_hsum16(acc);
                 }
+#endif
             }
         }
     }
 }
+
+typedef struct {
+    const float *prev_origin;
+    const float *cur_hwc;
+    const float *s8_all;
+    int8_t *mvs_8_out;
+    float *sse8;
+    int32_t pad_w;
+    int32_t c;
+    int32_t h;
+    int32_t w;
+    int32_t gh8;
+    int32_t gw8;
+    int32_t sr;
+    int32_t subpel_scale;
+    float mv_w8;
+    size_t n8;
+} mc_phase2_ctx_t;
+
+static void mc_phase2_strip_worker(int tid, int n_threads, void *vctx) {
+    const mc_phase2_ctx_t *ctx = (const mc_phase2_ctx_t *)vctx;
+    const float *prev_origin = ctx->prev_origin;
+    const float *cur_hwc = ctx->cur_hwc;
+    const float *s8_all = ctx->s8_all;
+    int8_t *mvs_8_out = ctx->mvs_8_out;
+    float *sse8 = ctx->sse8;
+    const int32_t pad_w = ctx->pad_w;
+    const int32_t c = ctx->c;
+    const int32_t h = ctx->h;
+    const int32_t w = ctx->w;
+    const int32_t gh8 = ctx->gh8;
+    const int32_t gw8 = ctx->gw8;
+    const int32_t sr = ctx->sr;
+    const int32_t subpel_scale = ctx->subpel_scale;
+    const float mv_w8 = ctx->mv_w8;
+    const size_t n8 = ctx->n8;
+
+    int32_t gi_start = (int32_t)(((int64_t)tid * (int64_t)gh8) / (int64_t)n_threads);
+    int32_t gi_end = (int32_t)(((int64_t)(tid + 1) * (int64_t)gh8) / (int64_t)n_threads);
+
+    for (int32_t gi = gi_start; gi < gi_end; ++gi) {
+        for (int32_t gj = 0; gj < gw8; ++gj) {
+            int32_t idx8 = gi * gw8 + gj;
+            int32_t pred_y = 0;
+            int32_t pred_x = 0;
+            if (gj > 0) {
+                int32_t prev_idx = gi * gw8 + (gj - 1);
+                pred_y = (int32_t)mvs_8_out[prev_idx * 2 + 0];
+                pred_x = (int32_t)mvs_8_out[prev_idx * 2 + 1];
+            }
+
+            float best_cost = INFINITY;
+            float best_sse8 = 0.0f;
+            int32_t best_cy = 0;
+            int32_t best_cx = 0;
+            size_t k = 0;
+            for (int32_t dy = -sr; dy <= sr; ++dy) {
+                int32_t mv_ys = dy * subpel_scale;
+                int32_t diff_y = mv_ys - pred_y;
+                int32_t abs_dy = diff_y < 0 ? -diff_y : diff_y;
+                for (int32_t dx = -sr; dx <= sr; ++dx) {
+                    int32_t mv_xs = dx * subpel_scale;
+                    int32_t diff_x = mv_xs - pred_x;
+                    int32_t abs_dx = diff_x < 0 ? -diff_x : diff_x;
+                    float pen = mv_w8 * (float)(abs_dy + abs_dx);
+                    float s8_val = s8_all[k * n8 + (size_t)idx8];
+                    float cost = s8_val + pen;
+                    if (cost < best_cost) {
+                        best_cost = cost;
+                        best_sse8 = s8_val;
+                        best_cy = mv_ys;
+                        best_cx = mv_xs;
+                    }
+                    k++;
+                }
+            }
+
+            mc_refine_halfpel_block(
+                prev_origin, pad_w, cur_hwc, c, h, w, 8, gi, gj,
+                best_cy, best_cx, best_sse8, pred_y, pred_x, mv_w8, subpel_scale,
+                &mvs_8_out[idx8 * 2 + 0], &mvs_8_out[idx8 * 2 + 1], &sse8[idx8]
+            );
+        }
+    }
+}
+
+typedef struct {
+    const float *prev_origin;
+    const float *cur_hwc;
+    const float *s4_all;
+    const int8_t *mvs_8_out;
+    float *best4_cost;
+    int32_t *parent_mv4_y;
+    int32_t *parent_mv4_x;
+    int32_t *coarse_mv4_y;
+    int32_t *coarse_mv4_x;
+    int8_t *mvs_4;
+    float *sse4;
+    int32_t pad_w;
+    int32_t c;
+    int32_t h;
+    int32_t w;
+    int32_t gw8;
+    int32_t gh4;
+    int32_t gw4;
+    int32_t sr;
+    int32_t subpel_scale;
+    float mv_w4;
+    size_t n4;
+} mc_phase3_ctx_t;
+
+static void mc_phase3_strip_worker(int tid, int n_threads, void *vctx) {
+    const mc_phase3_ctx_t *ctx = (const mc_phase3_ctx_t *)vctx;
+    const float *prev_origin = ctx->prev_origin;
+    const float *cur_hwc = ctx->cur_hwc;
+    const float *s4_all = ctx->s4_all;
+    const int8_t *mvs_8_out = ctx->mvs_8_out;
+    float *best4_cost = ctx->best4_cost;
+    int32_t *parent_mv4_y = ctx->parent_mv4_y;
+    int32_t *parent_mv4_x = ctx->parent_mv4_x;
+    int32_t *coarse_mv4_y = ctx->coarse_mv4_y;
+    int32_t *coarse_mv4_x = ctx->coarse_mv4_x;
+    int8_t *mvs_4 = ctx->mvs_4;
+    float *sse4 = ctx->sse4;
+    const int32_t pad_w = ctx->pad_w;
+    const int32_t c = ctx->c;
+    const int32_t h = ctx->h;
+    const int32_t w = ctx->w;
+    const int32_t gw8 = ctx->gw8;
+    const int32_t gh4 = ctx->gh4;
+    const int32_t gw4 = ctx->gw4;
+    const int32_t sr = ctx->sr;
+    const int32_t subpel_scale = ctx->subpel_scale;
+    const float mv_w4 = ctx->mv_w4;
+    const size_t n4 = ctx->n4;
+
+    int32_t bi4_start = (int32_t)(((int64_t)tid * (int64_t)gh4) / (int64_t)n_threads);
+    int32_t bi4_end = (int32_t)(((int64_t)(tid + 1) * (int64_t)gh4) / (int64_t)n_threads);
+    if (bi4_start >= bi4_end) return;
+
+    for (int32_t bi = bi4_start; bi < bi4_end; ++bi) {
+        int32_t gi = bi >> 1;
+        for (int32_t bj = 0; bj < gw4; ++bj) {
+            int32_t gj = bj >> 1;
+            int32_t idx8 = gi * gw8 + gj;
+            int32_t idx4 = bi * gw4 + bj;
+            parent_mv4_y[idx4] = (int32_t)mvs_8_out[idx8 * 2 + 0];
+            parent_mv4_x[idx4] = (int32_t)mvs_8_out[idx8 * 2 + 1];
+            best4_cost[idx4] = INFINITY;
+            sse4[idx4] = 0.0f;
+            coarse_mv4_y[idx4] = 0;
+            coarse_mv4_x[idx4] = 0;
+        }
+    }
+
+    size_t idx_start = (size_t)bi4_start * (size_t)gw4;
+    size_t idx_end = (size_t)bi4_end * (size_t)gw4;
+    size_t mv_idx = 0;
+    for (int32_t dy = -sr; dy <= sr; ++dy) {
+        int32_t mv_ys = dy * subpel_scale;
+        for (int32_t dx = -sr; dx <= sr; ++dx) {
+            int32_t mv_xs = dx * subpel_scale;
+            const float *s4 = s4_all + mv_idx * n4;
+            for (size_t i = idx_start; i < idx_end; ++i) {
+                int32_t diff_y = mv_ys - parent_mv4_y[i];
+                int32_t diff_x = mv_xs - parent_mv4_x[i];
+                int32_t abs_dy = diff_y < 0 ? -diff_y : diff_y;
+                int32_t abs_dx = diff_x < 0 ? -diff_x : diff_x;
+                float pen4 = mv_w4 * (float)(abs_dy + abs_dx);
+                float c4 = s4[i] + pen4;
+                if (c4 < best4_cost[i]) {
+                    best4_cost[i] = c4;
+                    sse4[i] = s4[i];
+                    coarse_mv4_y[i] = mv_ys;
+                    coarse_mv4_x[i] = mv_xs;
+                }
+            }
+            mv_idx++;
+        }
+    }
+
+    for (int32_t bi = bi4_start; bi < bi4_end; ++bi) {
+        for (int32_t bj = 0; bj < gw4; ++bj) {
+            int32_t idx = bi * gw4 + bj;
+            mc_refine_halfpel_block(
+                prev_origin,
+                pad_w,
+                cur_hwc,
+                c,
+                h,
+                w,
+                4,
+                bi,
+                bj,
+                coarse_mv4_y[idx],
+                coarse_mv4_x[idx],
+                sse4[idx],
+                parent_mv4_y[idx],
+                parent_mv4_x[idx],
+                mv_w4,
+                subpel_scale,
+                &mvs_4[idx * 2 + 0],
+                &mvs_4[idx * 2 + 1],
+                &sse4[idx]
+            );
+        }
+    }
+}
+
+typedef struct {
+    float *prev_pad;
+    size_t prev_pad_cap;
+    float *cur_hwc;
+    size_t cur_hwc_cap;
+    float *s4_all;
+    size_t s4_all_cap;
+    float *s8_all;
+    size_t s8_all_cap;
+    float *best4_cost;
+    size_t best4_cost_cap;
+    int32_t *parent_mv4_y;
+    size_t parent_mv4_y_cap;
+    int32_t *parent_mv4_x;
+    size_t parent_mv4_x_cap;
+    int32_t *coarse_mv4_y;
+    size_t coarse_mv4_y_cap;
+    int32_t *coarse_mv4_x;
+    size_t coarse_mv4_x_cap;
+    int8_t *mvs_4;
+    size_t mvs_4_cap;
+    float *sse8;
+    size_t sse8_cap;
+    float *sse4;
+    size_t sse4_cap;
+    mc_reconstruct_scratch_t rec_scratch;
+} mc_est_scratch_t;
+
+static NMR_THREAD_LOCAL mc_est_scratch_t s_mc_est_scratch;
+
+static void *mc_est_grow_buf(void *ptr, size_t *cap, size_t needed, size_t elem_size) {
+    if (needed <= *cap) return ptr;
+    if (needed > SIZE_MAX / elem_size) return NULL;
+    void *nb = realloc(ptr, needed * elem_size);
+    if (!nb) return NULL;
+    *cap = needed;
+    return nb;
+}
+
+#define MC_EST_ENSURE(ptr, cap, needed, type)                                      \
+    do {                                                                           \
+        void *mc_tmp_ = mc_est_grow_buf((ptr), &(cap), (needed), sizeof(type));    \
+        if (!mc_tmp_) return -1;                                                   \
+        (ptr) = (type *)mc_tmp_;                                                   \
+    } while (0)
 
 NMR_API int32_t mc_estimate_adaptive_f32(
     const float *prev_chw,
@@ -894,27 +1241,32 @@ NMR_API int32_t mc_estimate_adaptive_f32(
     int32_t pad_w = w + 2 * sr;
     size_t prev_pad_sz = (size_t)pad_h * (size_t)pad_w * (size_t)c;
 
-    float *prev_pad = (float *)malloc(prev_pad_sz * sizeof(float));
-    float *cur_hwc = (float *)malloc(hwc_sz * sizeof(float));
-    float *s4_all = (float *)calloc(n_mv * n4, sizeof(float));
-    float *s8_all = (float *)malloc(n_mv * n8 * sizeof(float));
-    float *best4_cost = (float *)malloc(n4 * sizeof(float));
-    int32_t *parent_mv4_y = (int32_t *)malloc(n4 * sizeof(int32_t));
-    int32_t *parent_mv4_x = (int32_t *)malloc(n4 * sizeof(int32_t));
-    int32_t *coarse_mv4_y = (int32_t *)malloc(n4 * sizeof(int32_t));
-    int32_t *coarse_mv4_x = (int32_t *)malloc(n4 * sizeof(int32_t));
-    int8_t *mvs_4 = (int8_t *)malloc(n4 * 2u * sizeof(int8_t));
-    float *sse8 = (float *)malloc(n8 * sizeof(float));
-    float *sse4 = (float *)malloc(n4 * sizeof(float));
+    mc_est_scratch_t *sc = &s_mc_est_scratch;
+    MC_EST_ENSURE(sc->prev_pad, sc->prev_pad_cap, prev_pad_sz, float);
+    MC_EST_ENSURE(sc->cur_hwc, sc->cur_hwc_cap, hwc_sz, float);
+    MC_EST_ENSURE(sc->s4_all, sc->s4_all_cap, n_mv * n4, float);
+    MC_EST_ENSURE(sc->s8_all, sc->s8_all_cap, n_mv * n8, float);
+    MC_EST_ENSURE(sc->best4_cost, sc->best4_cost_cap, n4, float);
+    MC_EST_ENSURE(sc->parent_mv4_y, sc->parent_mv4_y_cap, n4, int32_t);
+    MC_EST_ENSURE(sc->parent_mv4_x, sc->parent_mv4_x_cap, n4, int32_t);
+    MC_EST_ENSURE(sc->coarse_mv4_y, sc->coarse_mv4_y_cap, n4, int32_t);
+    MC_EST_ENSURE(sc->coarse_mv4_x, sc->coarse_mv4_x_cap, n4, int32_t);
+    MC_EST_ENSURE(sc->mvs_4, sc->mvs_4_cap, n4 * 2u, int8_t);
+    MC_EST_ENSURE(sc->sse8, sc->sse8_cap, n8, float);
+    MC_EST_ENSURE(sc->sse4, sc->sse4_cap, n4, float);
 
-    if (!prev_pad || !cur_hwc || !s4_all || !s8_all || !best4_cost ||
-        !parent_mv4_y || !parent_mv4_x || !coarse_mv4_y || !coarse_mv4_x ||
-        !mvs_4 || !sse8 || !sse4) {
-        free(prev_pad); free(cur_hwc); free(s4_all); free(s8_all); free(best4_cost);
-        free(parent_mv4_y); free(parent_mv4_x); free(coarse_mv4_y); free(coarse_mv4_x);
-        free(mvs_4); free(sse8); free(sse4);
-        return -1;
-    }
+    float *prev_pad = sc->prev_pad;
+    float *cur_hwc = sc->cur_hwc;
+    float *s4_all = sc->s4_all;
+    float *s8_all = sc->s8_all;
+    float *best4_cost = sc->best4_cost;
+    int32_t *parent_mv4_y = sc->parent_mv4_y;
+    int32_t *parent_mv4_x = sc->parent_mv4_x;
+    int32_t *coarse_mv4_y = sc->coarse_mv4_y;
+    int32_t *coarse_mv4_x = sc->coarse_mv4_x;
+    int8_t *mvs_4 = sc->mvs_4;
+    float *sse8 = sc->sse8;
+    float *sse4 = sc->sse4;
 
     /* Transpose CHW -> HWC row-by-row into border-padded prev_pad and cur_hwc */
     const size_t px_bytes = (size_t)c * sizeof(float);
@@ -922,12 +1274,30 @@ NMR_API int32_t mc_estimate_adaptive_f32(
         float *pad_row = prev_pad + (size_t)(y + sr) * (size_t)pad_w * (size_t)c;
         float *dst_p = pad_row + (size_t)sr * (size_t)c;
         float *dst_c = cur_hwc + (size_t)y * (size_t)w * (size_t)c;
-        for (int32_t ch = 0; ch < c; ++ch) {
-            const float *p_row = prev_chw + ((size_t)ch * (size_t)h + (size_t)y) * (size_t)w;
-            const float *c_row = cur_chw + ((size_t)ch * (size_t)h + (size_t)y) * (size_t)w;
+        if (c == 16) {
+            const float *p_rows[16];
+            const float *c_rows[16];
+            for (int32_t ch = 0; ch < 16; ++ch) {
+                size_t row_off = ((size_t)ch * (size_t)h + (size_t)y) * (size_t)w;
+                p_rows[ch] = prev_chw + row_off;
+                c_rows[ch] = cur_chw + row_off;
+            }
             for (int32_t x = 0; x < w; ++x) {
-                dst_p[(size_t)x * (size_t)c + (size_t)ch] = p_row[x];
-                dst_c[(size_t)x * (size_t)c + (size_t)ch] = c_row[x];
+                float *dp = dst_p + (size_t)x * 16u;
+                float *dc = dst_c + (size_t)x * 16u;
+                for (int32_t ch = 0; ch < 16; ++ch) {
+                    dp[ch] = p_rows[ch][x];
+                    dc[ch] = c_rows[ch][x];
+                }
+            }
+        } else {
+            for (int32_t ch = 0; ch < c; ++ch) {
+                const float *p_row = prev_chw + ((size_t)ch * (size_t)h + (size_t)y) * (size_t)w;
+                const float *c_row = cur_chw + ((size_t)ch * (size_t)h + (size_t)y) * (size_t)w;
+                for (int32_t x = 0; x < w; ++x) {
+                    dst_p[(size_t)x * (size_t)c + (size_t)ch] = p_row[x];
+                    dst_c[(size_t)x * (size_t)c + (size_t)ch] = c_row[x];
+                }
             }
         }
         /* Replicate left and right borders by sr */
@@ -973,6 +1343,7 @@ NMR_API int32_t mc_estimate_adaptive_f32(
         if (n_threads > gh4) n_threads = gh4;
         nmr_pool_dispatch(mc_phase1_strip_worker, &phase1_ctx, n_threads);
     } else {
+        memset(s4_all, 0, n_mv * n4 * sizeof(float));
         size_t mv_idx = 0;
         for (int32_t dy = -sr; dy <= sr; ++dy) {
             for (int32_t dx = -sr; dx <= sr; ++dx) {
@@ -1015,49 +1386,27 @@ NMR_API int32_t mc_estimate_adaptive_f32(
 
     /* 2. Left-to-right 8x8 coarse selection + hierarchical sub-pel refinement with left-neighbor dmv8 penalty */
     const float mv_w8 = lam_mv * (2.0f / (float)subpel_scale);
-    for (int32_t gj = 0; gj < gw8; ++gj) {
-        for (int32_t gi = 0; gi < gh8; ++gi) {
-            int32_t idx8 = gi * gw8 + gj;
-            int32_t pred_y = 0;
-            int32_t pred_x = 0;
-            if (gj > 0) {
-                int32_t prev_idx = gi * gw8 + (gj - 1);
-                pred_y = (int32_t)mvs_8_out[prev_idx * 2 + 0];
-                pred_x = (int32_t)mvs_8_out[prev_idx * 2 + 1];
-            }
-
-            float best_cost = INFINITY;
-            float best_sse8 = 0.0f;
-            int32_t best_cy = 0;
-            int32_t best_cx = 0;
-            size_t k = 0;
-            for (int32_t dy = -sr; dy <= sr; ++dy) {
-                int32_t mv_ys = dy * subpel_scale;
-                int32_t diff_y = mv_ys - pred_y;
-                int32_t abs_dy = diff_y < 0 ? -diff_y : diff_y;
-                for (int32_t dx = -sr; dx <= sr; ++dx) {
-                    int32_t mv_xs = dx * subpel_scale;
-                    int32_t diff_x = mv_xs - pred_x;
-                    int32_t abs_dx = diff_x < 0 ? -diff_x : diff_x;
-                    float pen = mv_w8 * (float)(abs_dy + abs_dx);
-                    float s8_val = s8_all[k * n8 + (size_t)idx8];
-                    float cost = s8_val + pen;
-                    if (cost < best_cost) {
-                        best_cost = cost;
-                        best_sse8 = s8_val;
-                        best_cy = mv_ys;
-                        best_cx = mv_xs;
-                    }
-                    k++;
-                }
-            }
-
-            mc_refine_halfpel_block(
-                prev_origin, pad_w, cur_hwc, c, h, w, 8, gi, gj,
-                best_cy, best_cx, best_sse8, pred_y, pred_x, mv_w8, subpel_scale,
-                &mvs_8_out[idx8 * 2 + 0], &mvs_8_out[idx8 * 2 + 1], &sse8[idx8]
-            );
-        }
+    {
+        mc_phase2_ctx_t phase2_ctx = {
+            .prev_origin = prev_origin,
+            .cur_hwc = cur_hwc,
+            .s8_all = s8_all,
+            .mvs_8_out = mvs_8_out,
+            .sse8 = sse8,
+            .pad_w = pad_w,
+            .c = c,
+            .h = h,
+            .w = w,
+            .gh8 = gh8,
+            .gw8 = gw8,
+            .sr = sr,
+            .subpel_scale = subpel_scale,
+            .mv_w8 = mv_w8,
+            .n8 = n8,
+        };
+        int n_threads = (gh8 >= 2) ? nmr_effective_thread_count() : 1;
+        if (n_threads > gh8) n_threads = gh8;
+        nmr_pool_dispatch(mc_phase2_strip_worker, &phase2_ctx, n_threads);
     }
 
     /* 3. 4x4 coarse search + hierarchical sub-pel refinement relative to finalized parent mvs_8_out */
@@ -1065,57 +1414,34 @@ NMR_API int32_t mc_estimate_adaptive_f32(
     if (isinf(lam_split) && lam_split > 0.0f) {
         memset(split_flags_out, 0, n8 * sizeof(int8_t));
     } else {
-        for (int32_t gi = 0; gi < gh8; ++gi) {
-            for (int32_t gj = 0; gj < gw8; ++gj) {
-                int32_t idx8 = gi * gw8 + gj;
-                int32_t py = (int32_t)mvs_8_out[idx8 * 2 + 0];
-                int32_t px = (int32_t)mvs_8_out[idx8 * 2 + 1];
-                for (int32_t sy = 0; sy < 2; ++sy) {
-                    for (int32_t sx = 0; sx < 2; ++sx) {
-                        int32_t idx4 = (gi * 2 + sy) * gw4 + (gj * 2 + sx);
-                        parent_mv4_y[idx4] = py;
-                        parent_mv4_x[idx4] = px;
-                    }
-                }
-            }
-        }
-        for (size_t i = 0; i < n4; ++i) {
-            best4_cost[i] = INFINITY;
-            sse4[i] = 0.0f;
-            coarse_mv4_y[i] = 0;
-            coarse_mv4_x[i] = 0;
-        }
-
         float mv_w4 = mv_w8 * 0.35f;
-        size_t mv_idx = 0;
-        for (int32_t dy = -sr; dy <= sr; ++dy) {
-            int32_t mv_ys = dy * subpel_scale;
-            for (int32_t dx = -sr; dx <= sr; ++dx) {
-                int32_t mv_xs = dx * subpel_scale;
-                const float *s4 = s4_all + mv_idx * n4;
-                for (size_t i = 0; i < n4; ++i) {
-                    int32_t diff_y = mv_ys - parent_mv4_y[i];
-                    int32_t diff_x = mv_xs - parent_mv4_x[i];
-                    int32_t abs_dy = diff_y < 0 ? -diff_y : diff_y;
-                    int32_t abs_dx = diff_x < 0 ? -diff_x : diff_x;
-                    float pen4 = mv_w4 * (float)(abs_dy + abs_dx);
-                    float c4 = s4[i] + pen4;
-                    if (c4 < best4_cost[i]) {
-                        best4_cost[i] = c4;
-                        sse4[i] = s4[i];
-                        coarse_mv4_y[i] = mv_ys;
-                        coarse_mv4_x[i] = mv_xs;
-                    }
-                }
-                mv_idx++;
-            }
-        }
-
-        mc_refine_halfpel_grid(
-            prev_origin, pad_w, cur_hwc, c, h, w, 4, gh4, gw4,
-            coarse_mv4_y, coarse_mv4_x, sse4, parent_mv4_y, parent_mv4_x,
-            mv_w4, subpel_scale, mvs_4, sse4
-        );
+        mc_phase3_ctx_t phase3_ctx = {
+            .prev_origin = prev_origin,
+            .cur_hwc = cur_hwc,
+            .s4_all = s4_all,
+            .mvs_8_out = mvs_8_out,
+            .best4_cost = best4_cost,
+            .parent_mv4_y = parent_mv4_y,
+            .parent_mv4_x = parent_mv4_x,
+            .coarse_mv4_y = coarse_mv4_y,
+            .coarse_mv4_x = coarse_mv4_x,
+            .mvs_4 = mvs_4,
+            .sse4 = sse4,
+            .pad_w = pad_w,
+            .c = c,
+            .h = h,
+            .w = w,
+            .gw8 = gw8,
+            .gh4 = gh4,
+            .gw4 = gw4,
+            .sr = sr,
+            .subpel_scale = subpel_scale,
+            .mv_w4 = mv_w4,
+            .n4 = n4,
+        };
+        int n_threads = (gh4 >= 4) ? nmr_effective_thread_count() : 1;
+        if (n_threads > gh4) n_threads = gh4;
+        nmr_pool_dispatch(mc_phase3_strip_worker, &phase3_ctx, n_threads);
 
         /* 4. R-D adaptive 8x8 -> 4x4 split decision */
         for (int32_t gi = 0; gi < gh8; ++gi) {
@@ -1144,14 +1470,11 @@ NMR_API int32_t mc_estimate_adaptive_f32(
         }
     }
 
-    int32_t rc = mc_reconstruct_f32(
+    int32_t rc = mc_reconstruct_f32_scratch(
         prev_chw, c, h, w, mvs_8_out, split_flags_out,
-        n_sub > 0 ? sub_mv_deltas_out : NULL, n_sub, subpel_scale, use_obmc, pred_chw_out
+        n_sub > 0 ? sub_mv_deltas_out : NULL, n_sub, subpel_scale, use_obmc, pred_chw_out,
+        &sc->rec_scratch
     );
-
-    free(prev_pad); free(cur_hwc); free(s4_all); free(s8_all); free(best4_cost);
-    free(parent_mv4_y); free(parent_mv4_x); free(coarse_mv4_y); free(coarse_mv4_x);
-    free(mvs_4); free(sse8); free(sse4);
 
     return (rc == 0) ? n_sub : -1;
 }

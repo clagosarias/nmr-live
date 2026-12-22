@@ -71,6 +71,7 @@ export class NmrPlayer {
     this._screen = null;
     this._worker = null;
     this._liveTransport = null;
+    this._liveAbort = null;
     this._liveRemoteBase = null;
     this._liveActive = false;
     this._liveQueue = [];
@@ -384,7 +385,7 @@ export class NmrPlayer {
     this._scheduleAnimate();
   }
 
-  async load(src, {name = null} = {}) {
+  async load(src, {name = null, bytes = null} = {}) {
     this.disconnectLive();
     const worker = this._ensureWorker();
     const resolvedSrc = String(src);
@@ -394,7 +395,7 @@ export class NmrPlayer {
     const streamId = this.fsm.beginPrepare();
     const recycled = this.fsm.resetSession({clearStream: true, phase: 'loading', started: this._now()});
     this._postRecycled(recycled);
-    worker.postMessage({
+    const msg = {
       type: 'load',
       reqId,
       streamId,
@@ -405,7 +406,9 @@ export class NmrPlayer {
       interpMode: this.interpMode,
       contrast: this.contrast,
       warmth: this.warmth,
-    });
+    };
+    if (Number.isFinite(bytes) && bytes > 0) msg.bytes = Math.trunc(bytes);
+    worker.postMessage(msg);
   }
 
   _sendPrepare() {
@@ -425,24 +428,27 @@ export class NmrPlayer {
     });
   }
 
-  async morph(srcA, srcB, {transitionChunks = 3} = {}) {
+  async morph(srcA, srcB, {transitionChunks = 3, bytesA = null, bytesB = null} = {}) {
     this.disconnectLive();
     const worker = this._ensureWorker();
     const keyA = String(srcA).split('/').pop() || 'clipA.nmrl';
     const keyB = String(srcB).split('/').pop() || 'clipB.nmrl';
+    this._streamName = `${keyA}->${keyB}`;
     const reqId = ++this._requestId;
     const streamId = this.fsm.beginPrepare();
     const recycled = this.fsm.resetSession({clearStream: true, phase: 'loading', started: this._now()});
     this._postRecycled(recycled);
+    const a = {key: keyA, url: String(srcA)};
+    const b = {key: keyB, url: String(srcB)};
+    if (Number.isFinite(bytesA) && bytesA > 0) a.bytes = Math.trunc(bytesA);
+    if (Number.isFinite(bytesB) && bytesB > 0) b.bytes = Math.trunc(bytesB);
     worker.postMessage({
       type: 'morph',
       reqId,
       streamId,
-      keyA,
-      urlA: String(srcA),
-      keyB,
-      urlB: String(srcB),
-      transition: Math.max(1, Math.trunc(transitionChunks)),
+      a,
+      b,
+      transitionChunks: Math.max(1, Math.trunc(transitionChunks)),
       slow: this.slowMo > 1,
       slowFactor: this.slowMo,
       interpMode: this.interpMode,
@@ -480,11 +486,13 @@ export class NmrPlayer {
       }
     }
 
+    this._liveAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
     this._liveTransport = new this._TransportCtor({
       moqUrl,
       certHashB64,
       httpUrl: httpNmrlUrl,
       steerUrl: httpSteerUrl,
+      targetMaxTier: this.maxTier,
       maxTier: this.maxTier,
       fetchFn: this._fetchFn || undefined,
       onTransportMode: (mode) => {
@@ -494,8 +502,11 @@ export class NmrPlayer {
       onInit: (initBytes) => {
         worker.postMessage({type: 'liveInit', initBytes});
       },
-      onChunk: ({chunkBytes, maxTier: chunkTier}) => {
-        const effectiveTier = Math.min(this.maxTier, Number.isInteger(chunkTier) ? chunkTier : 2);
+      onChunk: ({chunkBytes, deliveredTier, maxTier: chunkTier}) => {
+        const reportedTier = Number.isInteger(deliveredTier)
+          ? deliveredTier
+          : (Number.isInteger(chunkTier) ? chunkTier : 2);
+        const effectiveTier = Math.min(this.maxTier, reportedTier);
         worker.postMessage({type: 'liveChunk', chunkBytes, maxTier: effectiveTier});
       },
       onBlockMeta: (meta) => {
@@ -509,11 +520,17 @@ export class NmrPlayer {
       },
     });
 
-    await this._liveTransport.connect();
+    await this._liveTransport.connect(this._liveAbort?.signal ?? null);
     return {mode: this._transportMode, moqUrl, httpNmrlUrl};
   }
 
   disconnectLive() {
+    if (this._liveAbort) {
+      try {
+        this._liveAbort.abort();
+      } catch (_) {}
+      this._liveAbort = null;
+    }
     if (this._liveTransport) {
       try {
         this._liveTransport.close();
@@ -536,8 +553,11 @@ export class NmrPlayer {
       ? {prompt: promptOrOpts, transitionBlocks, action}
       : {transitionBlocks, action, ...(promptOrOpts || {})};
     let res = null;
-    if (opts.prompt && typeof this._liveTransport.sendPromptSteer === 'function') {
-      res = await this._liveTransport.sendPromptSteer(opts.prompt, opts.transitionBlocks || 2);
+    if (opts.prompt) {
+      const sendPrompt = this._liveTransport.sendSteerPrompt || this._liveTransport.sendPromptSteer;
+      if (typeof sendPrompt === 'function') {
+        res = await sendPrompt.call(this._liveTransport, opts.prompt, opts.transitionBlocks || 2);
+      }
     }
     if (opts.action && typeof this._liveTransport.sendCameraAction === 'function') {
       res = await this._liveTransport.sendCameraAction(opts.action);
@@ -548,7 +568,10 @@ export class NmrPlayer {
 
   setMaxTier(tier) {
     this.maxTier = clampNum(tier, 0, 2, 2);
-    if (this._liveTransport && typeof this._liveTransport.setMaxTier === 'function') {
+    if (!this._liveTransport) return;
+    if (typeof this._liveTransport.sendTierCap === 'function') {
+      this._liveTransport.sendTierCap(this.maxTier).catch(() => {});
+    } else if (typeof this._liveTransport.setMaxTier === 'function') {
       this._liveTransport.setMaxTier(this.maxTier);
     }
   }

@@ -24,9 +24,12 @@ from nmr_live._codec_motion_klt import (
     _decode_mv8_2d_median,
     _dequantize,
     _dequantize_v2_blocks,
+    _detect_offline_scene_cuts,
     _encode_int16_plane,
     _encode_mv8_1d,
     _encode_mv8_2d_median,
+    _estimate_klt_refresh_rd_gain,
+    _fit_klt_from_weighted_cov,
     _klt_refresh_header_nbytes,
     _p_v2_qp_flag,
     _parse_klt_refresh_header,
@@ -55,6 +58,7 @@ from nmr_live._codec_wire import (
     _V2_COMPACT_P_TAGS,
     _V2_I_QP_MULT,
     _V2_INTRA_TAGS,
+    _V2_KEY_P_INTERVAL,
     _V2_KEY_P_QP_MULT,
     _V2_KLT_REFRESH_TAGS,
     _V2_LDP_KEY_P_QP_MULT,
@@ -97,6 +101,7 @@ from nmr_live.rans import (
     encode_int8_rans,
     encode_split_flags_compact,
     extract_rans_band_alphas,
+    klt_cov_f64_c,
     klt_unproject_f32_c,
     mc_refine_dct8_rd_c,
     rdoq_prune_blocks_c,
@@ -475,23 +480,140 @@ def _pack_nmrl_v2(
     rgb_w, rgb_h = int(rgb_size[0]), int(rgb_size[1])
 
     z0 = np.ascontiguousarray(arr[0], dtype=np.float32)
-    means = z0.mean(axis=(1, 2, 3)).astype(np.float32)
     ch_w = WAN21_CH_WEIGHTS.copy() if channels == 16 else np.ones(channels, dtype=np.float32)
-    klt_u = fit_klt_transform(z0, means=means, ch_w=ch_w)
-    klt_u_c = np.ascontiguousarray(klt_u, dtype=np.float32)
-
     base_step = QUALITY_TIERS_V2[quality]
+
+    # Lightweight hard scene-cut pre-pass: fit per-segment KLT bases and gate 0x06 refreshes via R-D
+    cand_cuts = _detect_offline_scene_cuts(z0, ch_w)
+    refresh_segments: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    if cand_cuts:
+        global_means = z0.mean(axis=(1, 2, 3)).astype(np.float32)
+        global_klt_u = fit_klt_transform(z0, means=global_means, ch_w=ch_w)
+        hdr_nbytes = float(_klt_refresh_header_nbytes(channels))
+
+        def _seg_temp_ratio(seg_arr: np.ndarray, seg_m: np.ndarray) -> float:
+            s_len = seg_arr.shape[1]
+            if s_len < 2:
+                return 0.20
+            sample_pairs = min(3, s_len - 1)
+            diff_acc = 0.0
+            var_acc = 0.0
+            for pi in range(sample_pairs):
+                c0 = seg_arr[:, pi, :, :]
+                c1 = seg_arr[:, pi + 1, :, :]
+                diff_acc += sum_sq_f32_c((c1 - c0) * ch_w[:, None, None])
+                var_acc += sum_sq_f32_c((c1 - seg_m[:, None, None]) * ch_w[:, None, None])
+            if var_acc > 1e-12:
+                return float(np.clip(diff_acc / var_acc, 0.04, 1.0))
+            return 0.20
+
+        bounds = [0, *cand_cuts, n_chunks]
+        # Segment 0 uses the container header (0 extra header bytes) and gains from not sharing global KLT
+        seg0 = z0[:, : bounds[1], :, :]
+        seg0_means = seg0.mean(axis=(1, 2, 3)).astype(np.float32)
+        seg0_cov_w = klt_cov_f64_c(seg0, means=seg0_means, ch_w=ch_w)
+        seg0_klt_u = _fit_klt_from_weighted_cov(seg0_cov_w)
+        seg0_savings = (
+            _estimate_klt_refresh_rd_gain(
+                seg0_cov_w,
+                global_means,
+                global_klt_u,
+                seg0_means,
+                seg0_klt_u,
+                ch_w,
+                base_step,
+                lat_h=lat_h,
+                lat_w=lat_w,
+                horizon_chunks=bounds[1],
+                is_intra_transition=True,
+                temporal_var_ratio=_seg_temp_ratio(seg0, seg0_means),
+            )
+            + hdr_nbytes
+        )
+
+        accepted_cuts: list[tuple[int, np.ndarray, np.ndarray]] = []
+        for idx in range(1, len(bounds) - 1):
+            seg_start = bounds[idx]
+            seg_end = bounds[idx + 1]
+            seg = z0[:, seg_start:seg_end, :, :]
+            seg_means = seg.mean(axis=(1, 2, 3)).astype(np.float32)
+            seg_cov_w = klt_cov_f64_c(seg, means=seg_means, ch_w=ch_w)
+            seg_klt_u = _fit_klt_from_weighted_cov(seg_cov_w)
+            # On key-P positions, 0x06 (1.0x QP) coarsens against 0x04 (0.75x QP); price that transition distortion
+            prev_anchor = accepted_cuts[-1][0] if accepted_cuts else 0
+            is_key_p_pos = ((seg_start - prev_anchor) % _V2_KEY_P_INTERVAL) == 0
+            qp_coarsen_bytes = 0.0
+            if is_key_p_pos:
+                delta_mse_per_elem = (1.0 - _V2_KEY_P_QP_MULT * _V2_KEY_P_QP_MULT) / 12.0
+                qp_coarsen_bytes = (float(channels * lat_h * lat_w) * delta_mse_per_elem) / (8.0 * _V2_RDOQ_LAM)
+            seg_net = _estimate_klt_refresh_rd_gain(
+                seg_cov_w,
+                global_means,
+                global_klt_u,
+                seg_means,
+                seg_klt_u,
+                ch_w,
+                base_step,
+                lat_h=lat_h,
+                lat_w=lat_w,
+                horizon_chunks=seg_end - seg_start,
+                is_intra_transition=True,
+                temporal_var_ratio=_seg_temp_ratio(seg, seg_means),
+                transition_extra_bytes=qp_coarsen_bytes,
+            )
+            # First split unlocks both seg0's and seg1's dedicated bases vs the single global KLT
+            total_net = (seg0_savings + seg_net) if not accepted_cuts else seg_net
+            if total_net > 0.0:
+                accepted_cuts.append((seg_start, seg_means, seg_klt_u))
+        if accepted_cuts:
+            first_cut = accepted_cuts[0][0]
+            if first_cut == bounds[1]:
+                means, klt_u = seg0_means, seg0_klt_u
+            else:
+                seg_init = z0[:, :first_cut, :, :]
+                means = seg_init.mean(axis=(1, 2, 3)).astype(np.float32)
+                klt_u = fit_klt_transform(seg_init, means=means, ch_w=ch_w)
+            for seg_start, seg_means, seg_klt_u in accepted_cuts:
+                refresh_segments[seg_start] = (seg_means, seg_klt_u)
+        else:
+            means = global_means
+            klt_u = global_klt_u
+    else:
+        means = z0.mean(axis=(1, 2, 3)).astype(np.float32)
+        klt_u = fit_klt_transform(z0, means=means, ch_w=ch_w)
+
+    cur_means = means
+    cur_klt_u = klt_u
+    cur_klt_u_c = np.ascontiguousarray(cur_klt_u, dtype=np.float32)
+
     chunk_blobs: list[bytes] = []
     z_hat_prev: np.ndarray | None = None
     chunks_since_refresh = 0
 
     for t in range(n_chunks):
+        if t in refresh_segments:
+            cur_means, cur_klt_u = refresh_segments[t]
+            cur_klt_u_c = np.ascontiguousarray(cur_klt_u, dtype=np.float32)
+            cur_klt = _project_klt_chunk(cur_klt_u_c, z0[:, t, :, :], means=cur_means, ch_w=ch_w)
+            # Offline packer emits 0x06 intra KLT refresh only (safe for progressive=True zero-drift)
+            blob, z_hat_cur = _encode_v2_klt_refresh_chunk(
+                cur_klt,
+                cur_means,
+                cur_klt_u,
+                base_step,
+                progressive=progressive,
+            )
+            z_hat_prev = z_hat_cur
+            chunk_blobs.append(blob)
+            chunks_since_refresh = 0
+            continue
+
         is_first = t == 0
         if is_first:
             is_key_p, step_mult = False, 1.0
         else:
             is_key_p, step_mult = _v2_ldp_schedule_step(chunks_since_refresh)
-        cur_klt = _project_klt_chunk(klt_u_c, z0[:, t, :, :], means=means, ch_w=ch_w)
+        cur_klt = _project_klt_chunk(cur_klt_u_c, z0[:, t, :, :], means=cur_means, ch_w=ch_w)
         blob, z_hat_cur = _encode_v2_chunk_adaptive(
             cur_klt,
             z_hat_prev,

@@ -89,6 +89,8 @@ def _simulate_http_tcp(
     chunk_interval_ms: float,
     prof: NetworkProfile,
     rng: np.random.Generator,
+    *,
+    steer_rng: np.random.Generator | None = None,
 ) -> dict[str, Any]:
     """Simulate single-stream HTTP/TCP chunked delivery with TCP retransmission + HoL blocking."""
     loss = _GilbertElliottLoss(prof.loss_rate, prof.mean_burst_pkts, rng)
@@ -133,16 +135,17 @@ def _simulate_http_tcp(
             stalls += 1
             max_stall_ms = max(max_stall_ms, lat_ms - prof.playout_budget_ms)
 
-    # HTTP POST steering (competes on TCP + 1 RTT handshake/response + loss RTO)
+    # HTTP POST steering (apples-to-apples 1-way client->server arrival on persistent TCP;
+    # TCP reliable retransmission with exponential RTO backoff under burst loss)
+    s_rng = steer_rng if steer_rng is not None else rng
+    steer_loss = _GilbertElliottLoss(prof.loss_rate, prof.mean_burst_pkts, s_rng)
     steer_lats: list[float] = []
-    for _ in range(10):
-        lat = prof.rtt_ms + abs(float(rng.normal(0.0, prof.jitter_ms)))
+    for _ in range(200):
+        lat = _sample_one_way_ms(prof, s_rng)
         retrans = 0
-        while loss.is_lost() and retrans < 4:
+        while steer_loss.is_lost() and retrans < 4:
             retrans += 1
-            lat += prof.rtt_ms * (1.5 * (2 ** (retrans - 1)))
-        # Queueing head-of-line penalty from active video stream
-        lat += 0.25 * float(np.median(latencies_ms))
+            lat += prof.rtt_ms * (1.25 if retrans == 1 else (1.5 * (2 ** (retrans - 2))))
         steer_lats.append(lat)
 
     return {
@@ -163,6 +166,8 @@ def _simulate_moq_progressive(
     chunk_interval_ms: float,
     prof: NetworkProfile,
     rng: np.random.Generator,
+    *,
+    steer_rng: np.random.Generator | None = None,
 ) -> dict[str, Any]:
     """Simulate NMR2.5 progressive MoQ tracks + real C99 `Nmr2LiveUnpacker` reconstruction."""
     loss = _GilbertElliottLoss(prof.loss_rate, prof.mean_burst_pkts, rng)
@@ -269,12 +274,15 @@ def _simulate_moq_progressive(
     lat_rec = np.concatenate(decoded_chunks, axis=2)
     metrics = compute_latent_metrics(lat_ref, lat_rec)
 
-    # Unreliable QUIC datagram steering (1-way arrival; fast 1-RTT client resend if lost)
+    # Unreliable QUIC datagram steering (matched 1-way client->server arrival;
+    # fixed-interval client resend without TCP exponential RTO backoff)
+    s_rng = steer_rng if steer_rng is not None else rng
+    steer_loss = _GilbertElliottLoss(prof.loss_rate, prof.mean_burst_pkts, s_rng)
     steer_lats: list[float] = []
-    for _ in range(10):
-        lat = _sample_one_way_ms(prof, rng)
+    for _ in range(200):
+        lat = _sample_one_way_ms(prof, s_rng)
         tries = 0
-        while loss.is_lost() and tries < 4:
+        while steer_loss.is_lost() and tries < 4:
             tries += 1
             lat += 1.1 * prof.rtt_ms
         steer_lats.append(lat)
@@ -332,12 +340,25 @@ def run_benchmark(
         for s in range(seeds):
             for c_idx, (_, lat_ref, init_bytes, chunks, chunk_interval_ms, _) in enumerate(prepared):
                 seed = 20263200 + p_idx * 1000 + s * 100 + c_idx
+                steer_seed = seed + 500000
                 http_runs.append(
-                    _simulate_http_tcp(chunks, chunk_interval_ms, prof, np.random.default_rng(seed))
+                    _simulate_http_tcp(
+                        chunks,
+                        chunk_interval_ms,
+                        prof,
+                        np.random.default_rng(seed),
+                        steer_rng=np.random.default_rng(steer_seed),
+                    )
                 )
                 moq_runs.append(
                     _simulate_moq_progressive(
-                        chunks, init_bytes, lat_ref, chunk_interval_ms, prof, np.random.default_rng(seed)
+                        chunks,
+                        init_bytes,
+                        lat_ref,
+                        chunk_interval_ms,
+                        prof,
+                        np.random.default_rng(seed),
+                        steer_rng=np.random.default_rng(steer_seed),
                     )
                 )
 

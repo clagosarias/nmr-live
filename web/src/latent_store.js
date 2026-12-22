@@ -155,7 +155,7 @@ export class LatentStore {
       const res = await fetch(url, {signal});
       if (!res.ok) throw Error('Clip download failed');
       source = res.body;
-      totalBytes = bytes;
+      totalBytes = Number.isFinite(bytes) && bytes > 0 ? bytes : null;
     }
     if (isCancelled()) {
       await source?.cancel?.().catch(() => {});
@@ -183,6 +183,7 @@ export class LatentStore {
         fps: h.fps,
         chunks: h.n_chunks,
         frames: Math.min(h.n_rgb_frames, 4 * h.n_chunks - 3),
+        bytes: h.total_bytes,
         latentBytes,
         motionBytes: 0,
         cacheBytes: latentBytes,

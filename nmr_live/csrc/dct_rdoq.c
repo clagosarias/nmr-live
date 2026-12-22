@@ -15,21 +15,6 @@ NMR_API double rans_laplace_ac_offset(double step, uint8_t alpha_q) {
     return nmr_laplace_mmse_offset(step, alpha);
 }
 
-static inline double rdoq_reconstruct_val(
-    int16_t q,
-    int bd,
-    double step,
-    double ac_base_offset
-) {
-    if (q == 0) return 0.0;
-    if (bd == 0) {
-        return (double)q * step;
-    }
-    int aq = q < 0 ? -(int)q : (int)q;
-    double mag = (double)(aq - 1) * step + ac_base_offset;
-    return (q > 0) ? mag : -mag;
-}
-
 static inline double v3_bin_bits(const v3_prob_t *prob, uint32_t bit) {
     uint32_t p1 = prob->p;
     uint32_t freq = bit ? p1 : (PROB_SCALE - p1);
@@ -37,9 +22,7 @@ static inline double v3_bin_bits(const v3_prob_t *prob, uint32_t bit) {
 }
 
 static inline double v3_eg0_bits(const v3_ctx_t *ctx, uint32_t rem) {
-    uint32_t u = rem + 1u;
-    int nb = 0;
-    while ((u >> (nb + 1)) != 0u) nb++;
+    int nb = nmr_floor_log2_u32(rem + 1u);
     double bits = 0.0;
     for (int i = 0; i < nb; ++i) {
         bits += (i < 4) ? v3_bin_bits(&ctx->eg_prefix[i], 0u) : 1.0;
@@ -50,36 +33,13 @@ static inline double v3_eg0_bits(const v3_ctx_t *ctx, uint32_t rem) {
 }
 
 static inline void v3_eg0_update(v3_ctx_t *ctx, uint32_t rem) {
-    uint32_t u = rem + 1u;
-    int nb = 0;
-    while ((u >> (nb + 1)) != 0u) nb++;
+    int nb = nmr_floor_log2_u32(rem + 1u);
     for (int i = 0; i < nb && i < 4; ++i) {
         v3_prob_update(&ctx->eg_prefix[i], 0u);
     }
     if (nb < 4) {
         v3_prob_update(&ctx->eg_prefix[nb], 1u);
     }
-}
-
-static inline double v3_eob_bits(const v3_ctx_t *ctx, int eob) {
-    int pt = v3_eob_to_pt(eob);
-
-    double bits = 0.0;
-    for (int i = 0; i < 6; ++i) {
-        if (pt == i) {
-            bits += v3_bin_bits(&ctx->eob_pt[i], 0u);
-            break;
-        }
-        bits += v3_bin_bits(&ctx->eob_pt[i], 1u);
-    }
-    if (pt >= 2) {
-        int n_extra = pt - 1;
-        int rem = eob - (1 << n_extra);
-        for (int b = n_extra - 1; b >= 0; --b) {
-            bits += v3_bin_bits(&ctx->eob_extra[pt - 2][b], (uint32_t)((rem >> b) & 1));
-        }
-    }
-    return bits;
 }
 
 static inline void v3_eob_update(v3_ctx_t *ctx, int eob) {
@@ -99,39 +59,6 @@ static inline void v3_eob_update(v3_ctx_t *ctx, int eob) {
             v3_prob_update(&ctx->eob_extra[pt - 2][b], (uint32_t)((rem >> b) & 1));
         }
     }
-}
-
-static inline double v3_mag_ladder_bits(
-    double bits,
-    const v3_ctx_t *ctx,
-    const v3_prob_t *gt1,
-    const v3_prob_t *gt2,
-    const v3_prob_t *gt3,
-    const v3_prob_t *gt4,
-    uint32_t mag
-) {
-    if (mag == 1u) {
-        bits += v3_bin_bits(gt1, 0u);
-    } else {
-        bits += v3_bin_bits(gt1, 1u);
-        if (mag == 2u) {
-            bits += v3_bin_bits(gt2, 0u);
-        } else {
-            bits += v3_bin_bits(gt2, 1u);
-            if (mag == 3u) {
-                bits += v3_bin_bits(gt3, 0u);
-            } else {
-                bits += v3_bin_bits(gt3, 1u);
-                if (mag == 4u) {
-                    bits += v3_bin_bits(gt4, 0u);
-                } else {
-                    bits += v3_bin_bits(gt4, 1u);
-                    bits += v3_eg0_bits(ctx, mag - 5u);
-                }
-            }
-        }
-    }
-    return bits;
 }
 
 static inline void v3_mag_ladder_update(
@@ -165,26 +92,8 @@ static inline void v3_mag_ladder_update(
     }
 }
 
-static inline double v3_mag_sign_bits(const v3_ctx_t *ctx, int bd, uint32_t mag) {
-    return v3_mag_ladder_bits(
-        1.0, ctx, &ctx->gt1[bd], &ctx->gt2[bd], &ctx->gt3[bd], &ctx->gt4[bd], mag
-    );
-}
-
 static inline void v3_mag_sign_update(v3_ctx_t *ctx, int bd, uint32_t mag) {
     v3_mag_ladder_update(ctx, &ctx->gt1[bd], &ctx->gt2[bd], &ctx->gt3[bd], &ctx->gt4[bd], mag);
-}
-
-static inline double v3_dc_res_bits(const v3_ctx_t *ctx, int act, int32_t res) {
-    if (res == 0) {
-        return v3_bin_bits(&ctx->dc_sig[act], 0u);
-    }
-    double bits = v3_bin_bits(&ctx->dc_sig[act], 1u) + 1.0; /* sig=1 + sign bypass */
-    uint32_t mag = (uint32_t)(res < 0 ? -res : res);
-    int gt1_ctx = (act > 0) ? 1 : 0;
-    return v3_mag_ladder_bits(
-        bits, ctx, &ctx->dc_gt1[gt1_ctx], &ctx->dc_gt2, &ctx->dc_gt3, &ctx->dc_gt4, mag
-    );
 }
 
 static inline void v3_dc_res_update(v3_ctx_t *ctx, int act, int32_t res) {
@@ -209,7 +118,6 @@ static inline void rdoq_prune_channel_blocks(
     double lam,
     const double *ac_base_off,
     uint8_t *cbf_row,
-    uint8_t *prev_ac,
     v3_ctx_t *ctx,
     int is_i_chunk,
     double *out_coded_cost,
@@ -217,7 +125,6 @@ static inline void rdoq_prune_channel_blocks(
     int *out_any_nz
 ) {
     const int z_start = is_i_chunk ? 0 : 1;
-    const int use_xch = (!is_i_chunk && prev_ac != NULL) ? 1 : 0;
     double ch_coded_cost = 0.0;
     double ch_zero_dist = 0.0;
     int any_nz = 0;
@@ -231,9 +138,7 @@ static inline void rdoq_prune_channel_blocks(
             int left_cbf = (bx > 0) ? (int)cbf_row[bx - 1] : 0;
             int top_cbf = (by > 0) ? (int)cbf_row[bx] : 0;
             int dc_nz = (!is_i_chunk && qblk[0] != 0) ? 1 : 0;
-            v3_prob_t *cbf_prob = use_xch
-                ? &ctx->cbf_xch[dc_nz * 6 + (int)prev_ac[b] * 3 + left_cbf + top_cbf]
-                : &ctx->cbf[dc_nz * 3 + left_cbf + top_cbf];
+            v3_prob_t *cbf_prob = &ctx->cbf[dc_nz * 3 + left_cbf + top_cbf];
 
             int orig_last_nz = z_start - 1;
             for (int z = 63; z >= z_start; --z) {
@@ -254,7 +159,6 @@ static inline void rdoq_prune_channel_blocks(
                 }
                 v3_prob_update(cbf_prob, 0u);
                 cbf_row[bx] = 0u;
-                if (use_xch) prev_ac[b] = 0u;
                 continue;
             }
 
@@ -267,6 +171,15 @@ static inline void rdoq_prune_channel_blocks(
             double d_zero[64];
             double sum_d0 = 0.0;
 
+            /* Lazily populated per-block L1-resident probability cost caches. */
+            uint32_t sig_cached = 0u;
+            uint32_t mag_cached = 0u;
+            double sig0_c[N_BANDS];
+            double sig1_c[N_BANDS];
+            double mag_cost[N_BANDS][5];
+            double mag_base5[N_BANDS];
+            uint64_t nz_mask = 0u;
+
             for (int z = z_start; z <= orig_last_nz; ++z) {
                 int idx = ZIGZAG_UV[z];
                 int bd = BAND_OF_ZIG[z];
@@ -275,7 +188,12 @@ static inline void rdoq_prune_channel_blocks(
                 d_zero[z] = d0;
                 sum_d0 += d0;
 
-                double sig0_bits = v3_bin_bits(&ctx->sig[bd], 0u);
+                if (!(sig_cached & (1u << bd))) {
+                    sig_cached |= (1u << bd);
+                    sig0_c[bd] = v3_bin_bits(&ctx->sig[bd], 0u);
+                    sig1_c[bd] = v3_bin_bits(&ctx->sig[bd], 1u);
+                }
+                double sig0_bits = sig0_c[bd];
                 int16_t q0 = qblk[idx];
                 if (q0 == 0) {
                     q_opt[z] = 0;
@@ -285,9 +203,23 @@ static inline void rdoq_prune_channel_blocks(
                     continue;
                 }
 
-                double sig1_bits = v3_bin_bits(&ctx->sig[bd], 1u);
+                nz_mask |= (uint64_t)1u << z;
+                double sig1_bits = sig1_c[bd];
+                if (!(mag_cached & (1u << bd))) {
+                    mag_cached |= (1u << bd);
+                    double b1 = 1.0 + v3_bin_bits(&ctx->gt1[bd], 1u);
+                    double b2 = b1 + v3_bin_bits(&ctx->gt2[bd], 1u);
+                    double b3 = b2 + v3_bin_bits(&ctx->gt3[bd], 1u);
+                    mag_cost[bd][1] = 1.0 + v3_bin_bits(&ctx->gt1[bd], 0u);
+                    mag_cost[bd][2] = b1 + v3_bin_bits(&ctx->gt2[bd], 0u);
+                    mag_cost[bd][3] = b2 + v3_bin_bits(&ctx->gt3[bd], 0u);
+                    mag_cost[bd][4] = b3 + v3_bin_bits(&ctx->gt4[bd], 0u);
+                    mag_base5[bd] = b3 + v3_bin_bits(&ctx->gt4[bd], 1u);
+                }
                 int aq = q0 < 0 ? -(int)q0 : (int)q0;
-                double m0_bits = v3_mag_sign_bits(ctx, bd, (uint32_t)aq);
+                double m0_bits = (aq <= 4)
+                    ? mag_cost[bd][aq]
+                    : (mag_base5[bd] + v3_eg0_bits(ctx, (uint32_t)(aq - 5)));
 
                 if (lock_dc && z == 0) {
                     /* Preserve closed-loop I-chunk DC: forbid modifying nonzero DC */
@@ -298,7 +230,13 @@ static inline void rdoq_prune_channel_blocks(
                     continue;
                 }
 
-                double rec0 = rdoq_reconstruct_val(q0, bd, step, ac_base_off[bd]);
+                double rec0;
+                if (bd == 0) {
+                    rec0 = (double)q0 * step;
+                } else {
+                    double mag0 = (double)(aq - 1) * step + ac_base_off[bd];
+                    rec0 = (q0 > 0) ? mag0 : -mag0;
+                }
                 double err0 = x - rec0;
                 double d_q0 = err0 * err0;
 
@@ -309,10 +247,19 @@ static inline void rdoq_prune_channel_blocks(
 
                 if (aq >= 2) {
                     int16_t q_dec = (q0 > 0) ? (int16_t)(q0 - 1) : (int16_t)(q0 + 1);
-                    double rec_d = rdoq_reconstruct_val(q_dec, bd, step, ac_base_off[bd]);
+                    double rec_d;
+                    if (bd == 0) {
+                        rec_d = (double)q_dec * step;
+                    } else {
+                        double mag_d = (double)(aq - 2) * step + ac_base_off[bd];
+                        rec_d = (q0 > 0) ? mag_d : -mag_d;
+                    }
                     double err_d = x - rec_d;
                     double d_qd = err_d * err_d;
-                    double md_bits = v3_mag_sign_bits(ctx, bd, (uint32_t)(aq - 1));
+                    int aq_dec = aq - 1;
+                    double md_bits = (aq_dec <= 4)
+                        ? mag_cost[bd][aq_dec]
+                        : (mag_base5[bd] + v3_eg0_bits(ctx, (uint32_t)(aq_dec - 5)));
 
                     double c_in_dec = d_qd + lam * (sig1_bits + md_bits);
                     if (c_in_dec < best_in_cost) {
@@ -339,6 +286,25 @@ static inline void rdoq_prune_channel_blocks(
                 }
             }
 
+            /* Precompute per-block EOB prefix costs in exact left-to-right addition order. */
+            int max_pt = v3_eob_to_pt(orig_last_nz - z_start);
+            double eob_pt_cost[7];
+            {
+                double acc = 0.0;
+                for (int pt = 0; pt <= max_pt; ++pt) {
+                    if (pt < 6) {
+                        eob_pt_cost[pt] = acc + v3_bin_bits(&ctx->eob_pt[pt], 0u);
+                        if (pt < max_pt) {
+                            acc += v3_bin_bits(&ctx->eob_pt[pt], 1u);
+                        }
+                    } else {
+                        eob_pt_cost[6] = acc;
+                    }
+                }
+            }
+            uint32_t eob_extra_cached = 0u;
+            double eob_extra_c[5][5][2];
+
             double cbf0_bits = v3_bin_bits(cbf_prob, 0u);
             double cbf1_bits = v3_bin_bits(cbf_prob, 1u);
             int best_eob = z_start - 1;
@@ -348,9 +314,27 @@ static inline void rdoq_prune_channel_blocks(
             double rem_d0 = sum_d0;
             for (int e = z_start; e <= orig_last_nz; ++e) {
                 rem_d0 -= d_zero[e];
-                if (qblk[ZIGZAG_UV[e]] != 0) {
+                if ((nz_mask >> e) & 1u) {
+                    int eob = e - z_start;
+                    int pt = v3_eob_to_pt(eob);
+                    double eob_bits = eob_pt_cost[pt];
+                    if (pt >= 2) {
+                        int pti = pt - 2;
+                        int n_extra = pt - 1;
+                        if (!(eob_extra_cached & (1u << pti))) {
+                            eob_extra_cached |= (1u << pti);
+                            for (int eb = 0; eb < n_extra; ++eb) {
+                                eob_extra_c[pti][eb][0] = v3_bin_bits(&ctx->eob_extra[pti][eb], 0u);
+                                eob_extra_c[pti][eb][1] = v3_bin_bits(&ctx->eob_extra[pti][eb], 1u);
+                            }
+                        }
+                        int rem = eob - (1 << n_extra);
+                        for (int eb = n_extra - 1; eb >= 0; --eb) {
+                            eob_bits += eob_extra_c[pti][eb][(rem >> eb) & 1];
+                        }
+                    }
                     double total = prefix_cost + cost_nz[e] + rem_d0 +
-                                   lam * (cbf1_bits + v3_eob_bits(ctx, e - z_start));
+                                   lam * (cbf1_bits + eob_bits);
                     if (total < best_cost) {
                         best_cost = total;
                         best_eob = e;
@@ -375,23 +359,14 @@ static inline void rdoq_prune_channel_blocks(
                 }
                 v3_prob_update(cbf_prob, 0u);
                 cbf_row[bx] = 0u;
-                if (use_xch) prev_ac[b] = 0u;
             } else {
                 any_nz = 1;
-                for (int z = z_start; z < best_eob; ++z) {
-                    qblk[ZIGZAG_UV[z]] = q_opt[z];
-                }
-                qblk[ZIGZAG_UV[best_eob]] = q_nz_opt[best_eob];
-                for (int z = best_eob + 1; z <= orig_last_nz; ++z) {
-                    qblk[ZIGZAG_UV[z]] = 0;
-                }
-
                 v3_prob_update(cbf_prob, 1u);
                 cbf_row[bx] = 1u;
-                if (use_xch) prev_ac[b] = 1u;
                 v3_eob_update(ctx, best_eob - z_start);
                 for (int z = z_start; z < best_eob; ++z) {
                     int16_t v = q_opt[z];
+                    qblk[ZIGZAG_UV[z]] = v;
                     int bd = BAND_OF_ZIG[z];
                     if (v == 0) {
                         v3_prob_update(&ctx->sig[bd], 0u);
@@ -401,7 +376,11 @@ static inline void rdoq_prune_channel_blocks(
                     }
                 }
                 int16_t ve = q_nz_opt[best_eob];
+                qblk[ZIGZAG_UV[best_eob]] = ve;
                 v3_mag_sign_update(ctx, BAND_OF_ZIG[best_eob], (uint32_t)(ve < 0 ? -ve : ve));
+                for (int z = best_eob + 1; z <= orig_last_nz; ++z) {
+                    qblk[ZIGZAG_UV[z]] = 0;
+                }
             }
         }
     }
@@ -437,23 +416,8 @@ NMR_API int32_t rans_rdoq_prune_blocks_ex(
 
     uint8_t cbf_stack[256];
     uint8_t *cbf_row = (bw <= 256) ? cbf_stack : (uint8_t *)malloc((size_t)bw);
-    uint8_t prev_ac_stack[256];
-    uint8_t *prev_ac = NULL;
-    uint8_t prev_ac_bak_stack[256];
-    uint8_t *prev_ac_bak = NULL;
     if (!cbf_row) {
         return -1;
-    }
-    if (use_ch_skip) {
-        prev_ac = (n_blocks <= 256) ? prev_ac_stack : (uint8_t *)malloc((size_t)n_blocks);
-        prev_ac_bak = (n_blocks <= 256) ? prev_ac_bak_stack : (uint8_t *)malloc((size_t)n_blocks);
-        if (!prev_ac || !prev_ac_bak) {
-            if (cbf_row != cbf_stack) free(cbf_row);
-            if (prev_ac && prev_ac != prev_ac_stack) free(prev_ac);
-            if (prev_ac_bak && prev_ac_bak != prev_ac_bak_stack) free(prev_ac_bak);
-            return -1;
-        }
-        memset(prev_ac, 0, (size_t)n_blocks);
     }
 
     v3_ctx_t ctx;
@@ -541,13 +505,33 @@ NMR_API int32_t rans_rdoq_prune_blocks_ex(
                             }
                         }
 
+                        /* Cache per-block DC residual costs across DPCM candidates
+                         * in exact left-to-right IEEE-754 double addition order. */
+                        int gt1_ctx = (act > 0) ? 1 : 0;
+                        double dc_nz_base = v3_bin_bits(&ctx.dc_sig[act], 1u) + 1.0;
+                        double dc_b1 = dc_nz_base + v3_bin_bits(&ctx.dc_gt1[gt1_ctx], 1u);
+                        double dc_b2 = dc_b1 + v3_bin_bits(&ctx.dc_gt2, 1u);
+                        double dc_b3 = dc_b2 + v3_bin_bits(&ctx.dc_gt3, 1u);
+                        double dc_mag_cost[5];
+                        dc_mag_cost[0] = v3_bin_bits(&ctx.dc_sig[act], 0u);
+                        dc_mag_cost[1] = dc_nz_base + v3_bin_bits(&ctx.dc_gt1[gt1_ctx], 0u);
+                        dc_mag_cost[2] = dc_b1 + v3_bin_bits(&ctx.dc_gt2, 0u);
+                        dc_mag_cost[3] = dc_b2 + v3_bin_bits(&ctx.dc_gt3, 0u);
+                        dc_mag_cost[4] = dc_b3 + v3_bin_bits(&ctx.dc_gt4, 0u);
+                        double dc_mag_base5 = dc_b3 + v3_bin_bits(&ctx.dc_gt4, 1u);
+
                         int16_t best_q = (int16_t)cands[0];
                         double best_cost = INFINITY;
                         for (int ci = 0; ci < n_cands; ++ci) {
                             int32_t c = cands[ci];
                             double rec = (double)c * step;
                             double err = x - rec;
-                            double cost = err * err + lam * v3_dc_res_bits(&ctx, act, c - pred);
+                            int32_t res = c - pred;
+                            uint32_t mag = (uint32_t)(res < 0 ? -res : res);
+                            double res_bits = (mag <= 4u)
+                                ? dc_mag_cost[mag]
+                                : (dc_mag_base5 + v3_eg0_bits(&ctx, mag - 5u));
+                            double cost = err * err + lam * res_bits;
                             if (cost < best_cost) {
                                 best_cost = cost;
                                 best_q = (int16_t)c;
@@ -574,9 +558,6 @@ NMR_API int32_t rans_rdoq_prune_blocks_ex(
 
             int post_any_ac = 0;
             if (has_ac) {
-                if (use_ch_skip) {
-                    memcpy(prev_ac_bak, prev_ac, (size_t)n_blocks);
-                }
                 double ac_coded_cost = 0.0;
                 double ac_zero_dist = 0.0;
                 rdoq_prune_channel_blocks(
@@ -588,7 +569,6 @@ NMR_API int32_t rans_rdoq_prune_blocks_ex(
                     lam,
                     ac_base_off,
                     cbf_row,
-                    NULL,
                     &ctx,
                     0,
                     use_ch_skip ? &ac_coded_cost : NULL,
@@ -610,7 +590,6 @@ NMR_API int32_t rans_rdoq_prune_blocks_ex(
                         if (has_dc) {
                             v3_prob_update(&ctx.has_ac, 0u);
                         }
-                        memcpy(prev_ac, prev_ac_bak, (size_t)n_blocks);
                     }
                 }
             }
@@ -628,19 +607,13 @@ NMR_API int32_t rans_rdoq_prune_blocks_ex(
         } else {
             /* I-chunk joint DC + AC scan (z = 0..63) */
             rdoq_prune_channel_blocks(
-                blks_ch, q_ch, bh, bw, step, lam, ac_base_off, cbf_row, NULL, &ctx, 1, NULL, NULL, NULL
+                blks_ch, q_ch, bh, bw, step, lam, ac_base_off, cbf_row, &ctx, 1, NULL, NULL, NULL
             );
         }
     }
 
     if (cbf_row != cbf_stack) {
         free(cbf_row);
-    }
-    if (prev_ac && prev_ac != prev_ac_stack) {
-        free(prev_ac);
-    }
-    if (prev_ac_bak && prev_ac_bak != prev_ac_bak_stack) {
-        free(prev_ac_bak);
     }
     return 0;
 }
@@ -682,22 +655,89 @@ NMR_API int32_t nmr_quantize_v2_blocks(
         return -1;
     }
     const float thresh = step * 0.60f;
+#if defined(__AVX2__)
+    const __m256 v_thresh = _mm256_set1_ps(thresh);
+    const __m256 v_step = _mm256_set1_ps(step);
+    const __m256 v_one_f = _mm256_set1_ps(1.0f);
+    const __m256 v_max_q = _mm256_set1_ps(32767.0f);
+    const __m256 v_abs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
+#elif defined(__ARM_NEON) && defined(__aarch64__)
+    const float32x4_t v_thresh = vdupq_n_f32(thresh);
+    const float32x4_t v_step = vdupq_n_f32(step);
+    const float32x4_t v_one_f = vdupq_n_f32(1.0f);
+    const float32x4_t v_max_q = vdupq_n_f32(32767.0f);
+#endif
     for (int32_t k = 0; k < channels; ++k) {
         for (int32_t by = 0; by < bh; ++by) {
             float prev_dc = 0.0f;
             size_t row_off = ((size_t)k * (size_t)bh + (size_t)by) * (size_t)bw;
             for (int32_t bx = 0; bx < bw; ++bx) {
                 size_t blk_off = (row_off + (size_t)bx) * 64u;
-                const float *fblk = blks + blk_off;
-                int16_t *qblk = out_q + blk_off;
+                const float * restrict fblk = blks + blk_off;
+                int16_t * restrict qblk = out_q + blk_off;
 
                 float dc_in = is_i_chunk ? (fblk[0] - prev_dc) : fblk[0];
                 int16_t q_dc = clamp_i16_sym(nearbyintf(dc_in / step));
-                qblk[0] = q_dc;
                 if (is_i_chunk) {
                     prev_dc += (float)q_dc * step;
                 }
 
+#if defined(__AVX2__)
+                for (int i = 0; i < 64; i += 8) {
+                    __m256 v_x = _mm256_loadu_ps(fblk + i);
+                    __m256 v_ax = _mm256_and_ps(v_x, v_abs_mask);
+                    __m256 v_ge = _mm256_cmp_ps(v_ax, v_thresh, _CMP_GE_OQ);
+                    __m256 v_qf = _mm256_add_ps(
+                        _mm256_floor_ps(_mm256_div_ps(_mm256_sub_ps(v_ax, v_thresh), v_step)),
+                        v_one_f
+                    );
+                    v_qf = _mm256_min_ps(v_qf, v_max_q);
+                    __m256i v_qi = _mm256_and_si256(
+                        _mm256_cvttps_epi32(v_qf),
+                        _mm256_castps_si256(v_ge)
+                    );
+                    __m256i v_neg = _mm256_srai_epi32(_mm256_castps_si256(v_x), 31);
+                    v_qi = _mm256_sub_epi32(_mm256_xor_si256(v_qi, v_neg), v_neg);
+                    __m128i v_lo = _mm256_castsi256_si128(v_qi);
+                    __m128i v_hi = _mm256_extracti128_si256(v_qi, 1);
+                    _mm_storeu_si128((__m128i *)(void *)(qblk + i), _mm_packs_epi32(v_lo, v_hi));
+                }
+                qblk[0] = q_dc;
+#elif defined(__ARM_NEON) && defined(__aarch64__)
+                for (int i = 0; i < 64; i += 8) {
+                    float32x4_t v_x0 = vld1q_f32(fblk + i);
+                    float32x4_t v_ax0 = vabsq_f32(v_x0);
+                    uint32x4_t v_ge0 = vcgeq_f32(v_ax0, v_thresh);
+                    float32x4_t v_qf0 = vaddq_f32(
+                        vrndmq_f32(vdivq_f32(vsubq_f32(v_ax0, v_thresh), v_step)),
+                        v_one_f
+                    );
+                    v_qf0 = vminq_f32(v_qf0, v_max_q);
+                    int32x4_t v_qi0 = vreinterpretq_s32_u32(
+                        vandq_u32(vreinterpretq_u32_s32(vcvtq_s32_f32(v_qf0)), v_ge0)
+                    );
+                    int32x4_t v_neg0 = vshrq_n_s32(vreinterpretq_s32_f32(v_x0), 31);
+                    v_qi0 = vsubq_s32(veorq_s32(v_qi0, v_neg0), v_neg0);
+
+                    float32x4_t v_x1 = vld1q_f32(fblk + i + 4);
+                    float32x4_t v_ax1 = vabsq_f32(v_x1);
+                    uint32x4_t v_ge1 = vcgeq_f32(v_ax1, v_thresh);
+                    float32x4_t v_qf1 = vaddq_f32(
+                        vrndmq_f32(vdivq_f32(vsubq_f32(v_ax1, v_thresh), v_step)),
+                        v_one_f
+                    );
+                    v_qf1 = vminq_f32(v_qf1, v_max_q);
+                    int32x4_t v_qi1 = vreinterpretq_s32_u32(
+                        vandq_u32(vreinterpretq_u32_s32(vcvtq_s32_f32(v_qf1)), v_ge1)
+                    );
+                    int32x4_t v_neg1 = vshrq_n_s32(vreinterpretq_s32_f32(v_x1), 31);
+                    v_qi1 = vsubq_s32(veorq_s32(v_qi1, v_neg1), v_neg1);
+
+                    vst1q_s16(qblk + i, vcombine_s16(vqmovn_s32(v_qi0), vqmovn_s32(v_qi1)));
+                }
+                qblk[0] = q_dc;
+#else
+                qblk[0] = q_dc;
                 for (int i = 1; i < 64; ++i) {
                     float x = fblk[i];
                     float ax = fabsf(x);
@@ -710,6 +750,7 @@ NMR_API int32_t nmr_quantize_v2_blocks(
                         qblk[i] = (x < 0.0f) ? (int16_t)(-qi) : qi;
                     }
                 }
+#endif
             }
         }
     }
@@ -761,7 +802,16 @@ NMR_API int32_t nmr_dequantize_v2_blocks(
             base_off_nat[i] = base_off[BAND_OF_NAT[i]];
         }
 
-#if defined(__wasm_simd128__)
+#if defined(__AVX2__)
+        const __m256 v_step = _mm256_set1_ps(step_f);
+        const __m256i v_one = _mm256_set1_epi32(1);
+        const __m256i v_zero = _mm256_setzero_si256();
+        const __m256i v_sign_mask = _mm256_set1_epi32((int32_t)0x80000000u);
+#elif defined(__ARM_NEON)
+        const float32x4_t v_step = vdupq_n_f32(step_f);
+        const int32x4_t v_one = vdupq_n_s32(1);
+        const uint32x4_t v_sign_mask = vdupq_n_u32(0x80000000u);
+#elif defined(__wasm_simd128__)
         const v128_t v_step = wasm_f32x4_splat(step_f);
         const v128_t v_one = wasm_i32x4_splat(1);
         const v128_t v_zero = wasm_i32x4_splat(0);
@@ -772,8 +822,8 @@ NMR_API int32_t nmr_dequantize_v2_blocks(
             size_t row_off = ((size_t)k * (size_t)bh + (size_t)by) * (size_t)bw;
             for (int32_t bx = 0; bx < bw; ++bx) {
                 size_t blk_off = (row_off + (size_t)bx) * 64u;
-                const int16_t *qblk = q_blocks + blk_off;
-                float *rblk = out_rec + blk_off;
+                const int16_t * restrict qblk = q_blocks + blk_off;
+                float * restrict rblk = out_rec + blk_off;
 
                 float dc_val = (float)qblk[0] * step_f;
                 float dc_out;
@@ -784,7 +834,58 @@ NMR_API int32_t nmr_dequantize_v2_blocks(
                     dc_out = dc_val;
                 }
 
-#if defined(__wasm_simd128__)
+#if defined(__AVX2__)
+                for (int i = 0; i < 64; i += 8) {
+                    __m128i v_q16 = _mm_loadu_si128((const __m128i *)(const void *)(qblk + i));
+                    __m256i v_q32 = _mm256_cvtepi16_epi32(v_q16);
+                    __m256i v_abs = _mm256_abs_epi32(v_q32);
+                    __m256 v_mag = MC_FMADD_PS(
+                        _mm256_cvtepi32_ps(_mm256_sub_epi32(v_abs, v_one)),
+                        v_step,
+                        _mm256_loadu_ps(base_off_nat + i)
+                    );
+                    __m256 v_signed = _mm256_or_ps(
+                        v_mag,
+                        _mm256_castsi256_ps(_mm256_and_si256(v_q32, v_sign_mask))
+                    );
+                    __m256 v_eq_zero = _mm256_castsi256_ps(_mm256_cmpeq_epi32(v_q32, v_zero));
+                    _mm256_storeu_ps(rblk + i, _mm256_andnot_ps(v_eq_zero, v_signed));
+                }
+                rblk[0] = dc_out;
+#elif defined(__ARM_NEON)
+                for (int i = 0; i < 64; i += 8) {
+                    int16x8_t v_q8 = vld1q_s16(qblk + i);
+
+                    int32x4_t v_q_lo = vmovl_s16(vget_low_s16(v_q8));
+                    int32x4_t v_abs_lo = vabsq_s32(v_q_lo);
+                    float32x4_t v_mag_lo = MC_NEON_FMA(
+                        vld1q_f32(base_off_nat + i),
+                        vcvtq_f32_s32(vsubq_s32(v_abs_lo, v_one)),
+                        v_step
+                    );
+                    uint32x4_t v_qu_lo = vreinterpretq_u32_s32(v_q_lo);
+                    uint32x4_t v_res_lo = vandq_u32(
+                        vorrq_u32(vreinterpretq_u32_f32(v_mag_lo), vandq_u32(v_qu_lo, v_sign_mask)),
+                        vtstq_u32(v_qu_lo, v_qu_lo)
+                    );
+                    vst1q_f32(rblk + i, vreinterpretq_f32_u32(v_res_lo));
+
+                    int32x4_t v_q_hi = vmovl_s16(vget_high_s16(v_q8));
+                    int32x4_t v_abs_hi = vabsq_s32(v_q_hi);
+                    float32x4_t v_mag_hi = MC_NEON_FMA(
+                        vld1q_f32(base_off_nat + i + 4),
+                        vcvtq_f32_s32(vsubq_s32(v_abs_hi, v_one)),
+                        v_step
+                    );
+                    uint32x4_t v_qu_hi = vreinterpretq_u32_s32(v_q_hi);
+                    uint32x4_t v_res_hi = vandq_u32(
+                        vorrq_u32(vreinterpretq_u32_f32(v_mag_hi), vandq_u32(v_qu_hi, v_sign_mask)),
+                        vtstq_u32(v_qu_hi, v_qu_hi)
+                    );
+                    vst1q_f32(rblk + i + 4, vreinterpretq_f32_u32(v_res_hi));
+                }
+                rblk[0] = dc_out;
+#elif defined(__wasm_simd128__)
                 for (int i = 0; i < 64; i += 8) {
                     v128_t v_q8 = wasm_v128_load(qblk + i);
 
@@ -833,7 +934,64 @@ NMR_API int32_t nmr_dequantize_v2_blocks(
 }
 
 #if !defined(NMR_DECODER_ONLY)
+#if defined(__AVX2__) || defined(__ARM_NEON)
+/* Transposed even/odd 4x4 halves of s_d8 for SIMD 1D forward 8-point DCT:
+ *   s_d8_even_t[n] = { s_d8[0][n], s_d8[2][n], s_d8[4][n], s_d8[6][n] }
+ *   s_d8_odd_t[n]  = { s_d8[1][n], s_d8[3][n], s_d8[5][n], s_d8[7][n] }
+ */
+static const float s_d8_even_t[4][4] = {
+    { 0x1.6a09e6p-2f,  0x1.d906bcp-2f,  0x1.6a09e6p-2f,  0x1.87de2ap-3f},
+    { 0x1.6a09e6p-2f,  0x1.87de2ap-3f, -0x1.6a09e6p-2f, -0x1.d906bcp-2f},
+    { 0x1.6a09e6p-2f, -0x1.87de2ap-3f, -0x1.6a09e6p-2f,  0x1.d906bcp-2f},
+    { 0x1.6a09e6p-2f, -0x1.d906bcp-2f,  0x1.6a09e6p-2f, -0x1.87de2ap-3f},
+};
+static const float s_d8_odd_t[4][4] = {
+    { 0x1.f6297cp-2f,  0x1.a9b662p-2f,  0x1.1c73b4p-2f,  0x1.8f8b84p-4f},
+    { 0x1.a9b662p-2f, -0x1.8f8b84p-4f, -0x1.f6297cp-2f, -0x1.1c73b4p-2f},
+    { 0x1.1c73b4p-2f, -0x1.f6297cp-2f,  0x1.8f8b84p-4f,  0x1.a9b662p-2f},
+    { 0x1.8f8b84p-4f, -0x1.1c73b4p-2f,  0x1.a9b662p-2f, -0x1.f6297cp-2f},
+};
+#endif
+
 void dct8_1d_fwd(const float x[8], float y[8]) {
+#if defined(__AVX2__)
+    __m128 lo = _mm_loadu_ps(x);
+    __m128 hi = _mm_permute_ps(_mm_loadu_ps(x + 4), _MM_SHUFFLE(0, 1, 2, 3));
+    __m128 s = _mm_add_ps(lo, hi);
+    __m128 d = _mm_sub_ps(lo, hi);
+
+    __m128 ye = _mm_mul_ps(_mm_loadu_ps(s_d8_even_t[0]), _mm_permute_ps(s, _MM_SHUFFLE(0, 0, 0, 0)));
+    __m128 yo = _mm_mul_ps(_mm_loadu_ps(s_d8_odd_t[0]),  _mm_permute_ps(d, _MM_SHUFFLE(0, 0, 0, 0)));
+    ye = MC_FMADD_PS128(_mm_loadu_ps(s_d8_even_t[1]), _mm_permute_ps(s, _MM_SHUFFLE(1, 1, 1, 1)), ye);
+    yo = MC_FMADD_PS128(_mm_loadu_ps(s_d8_odd_t[1]),  _mm_permute_ps(d, _MM_SHUFFLE(1, 1, 1, 1)), yo);
+    ye = MC_FMADD_PS128(_mm_loadu_ps(s_d8_even_t[2]), _mm_permute_ps(s, _MM_SHUFFLE(2, 2, 2, 2)), ye);
+    yo = MC_FMADD_PS128(_mm_loadu_ps(s_d8_odd_t[2]),  _mm_permute_ps(d, _MM_SHUFFLE(2, 2, 2, 2)), yo);
+    ye = MC_FMADD_PS128(_mm_loadu_ps(s_d8_even_t[3]), _mm_permute_ps(s, _MM_SHUFFLE(3, 3, 3, 3)), ye);
+    yo = MC_FMADD_PS128(_mm_loadu_ps(s_d8_odd_t[3]),  _mm_permute_ps(d, _MM_SHUFFLE(3, 3, 3, 3)), yo);
+
+    _mm_storeu_ps(y,     _mm_unpacklo_ps(ye, yo));
+    _mm_storeu_ps(y + 4, _mm_unpackhi_ps(ye, yo));
+#elif defined(__ARM_NEON)
+    float32x4_t lo = vld1q_f32(x);
+    float32x4_t hi = vld1q_f32(x + 4);
+    float32x4_t hi_rev = vrev64q_f32(hi);
+    hi_rev = vcombine_f32(vget_high_f32(hi_rev), vget_low_f32(hi_rev));
+    float32x4_t s = vaddq_f32(lo, hi_rev);
+    float32x4_t d = vsubq_f32(lo, hi_rev);
+
+    float32x4_t ye = vmulq_n_f32(vld1q_f32(s_d8_even_t[0]), vgetq_lane_f32(s, 0));
+    float32x4_t yo = vmulq_n_f32(vld1q_f32(s_d8_odd_t[0]),  vgetq_lane_f32(d, 0));
+    ye = MC_NEON_FMA(ye, vld1q_f32(s_d8_even_t[1]), vdupq_n_f32(vgetq_lane_f32(s, 1)));
+    yo = MC_NEON_FMA(yo, vld1q_f32(s_d8_odd_t[1]),  vdupq_n_f32(vgetq_lane_f32(d, 1)));
+    ye = MC_NEON_FMA(ye, vld1q_f32(s_d8_even_t[2]), vdupq_n_f32(vgetq_lane_f32(s, 2)));
+    yo = MC_NEON_FMA(yo, vld1q_f32(s_d8_odd_t[2]),  vdupq_n_f32(vgetq_lane_f32(d, 2)));
+    ye = MC_NEON_FMA(ye, vld1q_f32(s_d8_even_t[3]), vdupq_n_f32(vgetq_lane_f32(s, 3)));
+    yo = MC_NEON_FMA(yo, vld1q_f32(s_d8_odd_t[3]),  vdupq_n_f32(vgetq_lane_f32(d, 3)));
+
+    float32x4x2_t zipped = vzipq_f32(ye, yo);
+    vst1q_f32(y,     zipped.val[0]);
+    vst1q_f32(y + 4, zipped.val[1]);
+#else
     const float s0 = x[0] + x[7];
     const float s1 = x[1] + x[6];
     const float s2 = x[2] + x[5];
@@ -852,11 +1010,38 @@ void dct8_1d_fwd(const float x[8], float y[8]) {
     y[3] = s_d8[3][0] * d0 + s_d8[3][1] * d1 + s_d8[3][2] * d2 + s_d8[3][3] * d3;
     y[5] = s_d8[5][0] * d0 + s_d8[5][1] * d1 + s_d8[5][2] * d2 + s_d8[5][3] * d3;
     y[7] = s_d8[7][0] * d0 + s_d8[7][1] * d1 + s_d8[7][2] * d2 + s_d8[7][3] * d3;
+#endif
 }
 #endif
 
-static inline void dct8_1d_inv(const float c[8], float y[8]) {
-#if defined(__wasm_simd128__)
+static inline void dct8_1d_inv(const float * restrict c, float * restrict y) {
+#if defined(__AVX2__)
+    __m256 even = _mm256_mul_ps(_mm256_loadu_ps(s_d8[2]), _mm256_set1_ps(c[2]));
+    __m256 odd  = _mm256_mul_ps(_mm256_loadu_ps(s_d8[3]), _mm256_set1_ps(c[3]));
+    even = MC_FMADD_PS(_mm256_loadu_ps(s_d8[0]), _mm256_set1_ps(c[0]), even);
+    odd  = MC_FMADD_PS(_mm256_loadu_ps(s_d8[1]), _mm256_set1_ps(c[1]), odd);
+    even = MC_FMADD_PS(_mm256_loadu_ps(s_d8[4]), _mm256_set1_ps(c[4]), even);
+    odd  = MC_FMADD_PS(_mm256_loadu_ps(s_d8[5]), _mm256_set1_ps(c[5]), odd);
+    even = MC_FMADD_PS(_mm256_loadu_ps(s_d8[6]), _mm256_set1_ps(c[6]), even);
+    odd  = MC_FMADD_PS(_mm256_loadu_ps(s_d8[7]), _mm256_set1_ps(c[7]), odd);
+    _mm256_storeu_ps(y, _mm256_add_ps(even, odd));
+#elif defined(__ARM_NEON)
+    float32x4_t even = vmulq_n_f32(vld1q_f32(s_d8[2]), c[2]);
+    float32x4_t odd  = vmulq_n_f32(vld1q_f32(s_d8[3]), c[3]);
+    even = MC_NEON_FMA(even, vld1q_f32(s_d8[0]), vdupq_n_f32(c[0]));
+    odd  = MC_NEON_FMA(odd,  vld1q_f32(s_d8[1]), vdupq_n_f32(c[1]));
+    even = MC_NEON_FMA(even, vld1q_f32(s_d8[4]), vdupq_n_f32(c[4]));
+    odd  = MC_NEON_FMA(odd,  vld1q_f32(s_d8[5]), vdupq_n_f32(c[5]));
+    even = MC_NEON_FMA(even, vld1q_f32(s_d8[6]), vdupq_n_f32(c[6]));
+    odd  = MC_NEON_FMA(odd,  vld1q_f32(s_d8[7]), vdupq_n_f32(c[7]));
+
+    float32x4_t lo = vaddq_f32(even, odd);
+    float32x4_t hi = vsubq_f32(even, odd);
+    float32x4_t hi_rev = vrev64q_f32(hi);
+    hi_rev = vcombine_f32(vget_high_f32(hi_rev), vget_low_f32(hi_rev));
+    vst1q_f32(y, lo);
+    vst1q_f32(y + 4, hi_rev);
+#elif defined(__wasm_simd128__)
     v128_t even = wasm_f32x4_mul(wasm_v128_load(s_d8[0]), wasm_f32x4_splat(c[0]));
     even = wasm_f32x4_add(even, wasm_f32x4_mul(wasm_v128_load(s_d8[2]), wasm_f32x4_splat(c[2])));
     even = wasm_f32x4_add(even, wasm_f32x4_mul(wasm_v128_load(s_d8[4]), wasm_f32x4_splat(c[4])));
@@ -884,6 +1069,59 @@ static inline void dct8_1d_inv(const float c[8], float y[8]) {
 #endif
 }
 
+static inline int idct8_ac_is_zero(const float * restrict src) {
+#if defined(__AVX2__)
+    const __m256i abs_mask = _mm256_set1_epi32(0x7FFFFFFF);
+    const __m256i first_mask = _mm256_setr_epi32(
+        0, 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF,
+        0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF
+    );
+    __m256i acc = _mm256_and_si256(_mm256_castps_si256(_mm256_loadu_ps(src)), first_mask);
+    __m256i hi = _mm256_castps_si256(_mm256_loadu_ps(src + 8));
+    hi = _mm256_or_si256(hi, _mm256_castps_si256(_mm256_loadu_ps(src + 16)));
+    hi = _mm256_or_si256(hi, _mm256_castps_si256(_mm256_loadu_ps(src + 24)));
+    hi = _mm256_or_si256(hi, _mm256_castps_si256(_mm256_loadu_ps(src + 32)));
+    hi = _mm256_or_si256(hi, _mm256_castps_si256(_mm256_loadu_ps(src + 40)));
+    hi = _mm256_or_si256(hi, _mm256_castps_si256(_mm256_loadu_ps(src + 48)));
+    hi = _mm256_or_si256(hi, _mm256_castps_si256(_mm256_loadu_ps(src + 56)));
+    acc = _mm256_or_si256(acc, _mm256_and_si256(hi, abs_mask));
+    return _mm256_testz_si256(acc, acc);
+#elif defined(__ARM_NEON)
+    static const uint32_t first_mask_arr[4] = {0u, 0x7FFFFFFFu, 0x7FFFFFFFu, 0x7FFFFFFFu};
+    const uint32x4_t abs_mask = vdupq_n_u32(0x7FFFFFFFu);
+    uint32x4_t acc = vandq_u32(vreinterpretq_u32_f32(vld1q_f32(src)), vld1q_u32(first_mask_arr));
+    uint32x4_t hi = vdupq_n_u32(0u);
+    for (int i = 4; i < 64; i += 4) {
+        hi = vorrq_u32(hi, vreinterpretq_u32_f32(vld1q_f32(src + i)));
+    }
+    acc = vorrq_u32(acc, vandq_u32(hi, abs_mask));
+#if defined(__aarch64__)
+    return vmaxvq_u32(acc) == 0u;
+#else
+    uint32x2_t p = vorr_u32(vget_low_u32(acc), vget_high_u32(acc));
+    return (vget_lane_u32(p, 0) | vget_lane_u32(p, 1)) == 0u;
+#endif
+#elif defined(__wasm_simd128__)
+    const v128_t abs_mask = wasm_i32x4_splat(0x7FFFFFFF);
+    const v128_t first_mask = wasm_i32x4_make(0, 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF);
+    v128_t acc = wasm_v128_and(wasm_v128_load(src), first_mask);
+    v128_t hi = wasm_i32x4_splat(0);
+    for (int i = 4; i < 64; i += 4) {
+        hi = wasm_v128_or(hi, wasm_v128_load(src + i));
+    }
+    acc = wasm_v128_or(acc, wasm_v128_and(hi, abs_mask));
+    return !wasm_v128_any_true(acc);
+#else
+    uint32_t acc = 0u;
+    for (int i = 1; i < 64; ++i) {
+        uint32_t bits;
+        memcpy(&bits, &src[i], sizeof(bits));
+        acc |= (bits & 0x7FFFFFFFu);
+    }
+    return acc == 0u;
+#endif
+}
+
 #if !defined(NMR_DECODER_ONLY)
 /* Forward orthonormal 8x8 2D DCT from `[c, h, w]` float32 into `[c, bh, bw, 8, 8]`
  * with fused edge-clamped padding for non-multiple-of-8 dimensions.
@@ -902,7 +1140,7 @@ NMR_API int32_t nmr_dct8_2d_cpu(
     const size_t plane_sz = (size_t)h * (size_t)w;
 
     for (int32_t k = 0; k < c; ++k) {
-        const float *plane = x_chw + (size_t)k * plane_sz;
+        const float * restrict plane = x_chw + (size_t)k * plane_sz;
         for (int32_t by = 0; by < bh; ++by) {
             const int32_t y0 = by * 8;
             const int y_full = (y0 + 8 <= h);
@@ -932,7 +1170,87 @@ NMR_API int32_t nmr_dct8_2d_cpu(
                     }
                 }
 
-                float *dst = out_blks + (((size_t)k * (size_t)bh + (size_t)by) * (size_t)bw + (size_t)bx) * 64u;
+                float * restrict dst = out_blks + (((size_t)k * (size_t)bh + (size_t)by) * (size_t)bw + (size_t)bx) * 64u;
+#if defined(__AVX2__)
+                __m256 r0 = _mm256_loadu_ps(tmp[0]);
+                __m256 r1 = _mm256_loadu_ps(tmp[1]);
+                __m256 r2 = _mm256_loadu_ps(tmp[2]);
+                __m256 r3 = _mm256_loadu_ps(tmp[3]);
+                __m256 r4 = _mm256_loadu_ps(tmp[4]);
+                __m256 r5 = _mm256_loadu_ps(tmp[5]);
+                __m256 r6 = _mm256_loadu_ps(tmp[6]);
+                __m256 r7 = _mm256_loadu_ps(tmp[7]);
+
+                __m256 s0 = _mm256_add_ps(r0, r7);
+                __m256 s1 = _mm256_add_ps(r1, r6);
+                __m256 s2 = _mm256_add_ps(r2, r5);
+                __m256 s3 = _mm256_add_ps(r3, r4);
+                __m256 d0 = _mm256_sub_ps(r0, r7);
+                __m256 d1 = _mm256_sub_ps(r1, r6);
+                __m256 d2 = _mm256_sub_ps(r2, r5);
+                __m256 d3 = _mm256_sub_ps(r3, r4);
+
+                _mm256_storeu_ps(
+                    dst,
+                    _mm256_mul_ps(
+                        _mm256_set1_ps(s_d8[0][0]),
+                        _mm256_add_ps(_mm256_add_ps(s0, s1), _mm256_add_ps(s2, s3))
+                    )
+                );
+                for (int row = 2; row < 8; row += 2) {
+                    __m256 acc = _mm256_mul_ps(_mm256_set1_ps(s_d8[row][0]), s0);
+                    acc = MC_FMADD_PS(_mm256_set1_ps(s_d8[row][1]), s1, acc);
+                    acc = MC_FMADD_PS(_mm256_set1_ps(s_d8[row][2]), s2, acc);
+                    acc = MC_FMADD_PS(_mm256_set1_ps(s_d8[row][3]), s3, acc);
+                    _mm256_storeu_ps(dst + (size_t)row * 8u, acc);
+                }
+                for (int row = 1; row < 8; row += 2) {
+                    __m256 acc = _mm256_mul_ps(_mm256_set1_ps(s_d8[row][0]), d0);
+                    acc = MC_FMADD_PS(_mm256_set1_ps(s_d8[row][1]), d1, acc);
+                    acc = MC_FMADD_PS(_mm256_set1_ps(s_d8[row][2]), d2, acc);
+                    acc = MC_FMADD_PS(_mm256_set1_ps(s_d8[row][3]), d3, acc);
+                    _mm256_storeu_ps(dst + (size_t)row * 8u, acc);
+                }
+#elif defined(__ARM_NEON)
+                for (int col_base = 0; col_base < 8; col_base += 4) {
+                    float32x4_t r0 = vld1q_f32(&tmp[0][col_base]);
+                    float32x4_t r1 = vld1q_f32(&tmp[1][col_base]);
+                    float32x4_t r2 = vld1q_f32(&tmp[2][col_base]);
+                    float32x4_t r3 = vld1q_f32(&tmp[3][col_base]);
+                    float32x4_t r4 = vld1q_f32(&tmp[4][col_base]);
+                    float32x4_t r5 = vld1q_f32(&tmp[5][col_base]);
+                    float32x4_t r6 = vld1q_f32(&tmp[6][col_base]);
+                    float32x4_t r7 = vld1q_f32(&tmp[7][col_base]);
+
+                    float32x4_t s0 = vaddq_f32(r0, r7);
+                    float32x4_t s1 = vaddq_f32(r1, r6);
+                    float32x4_t s2 = vaddq_f32(r2, r5);
+                    float32x4_t s3 = vaddq_f32(r3, r4);
+                    float32x4_t d0 = vsubq_f32(r0, r7);
+                    float32x4_t d1 = vsubq_f32(r1, r6);
+                    float32x4_t d2 = vsubq_f32(r2, r5);
+                    float32x4_t d3 = vsubq_f32(r3, r4);
+
+                    vst1q_f32(
+                        dst + col_base,
+                        vmulq_n_f32(vaddq_f32(vaddq_f32(s0, s1), vaddq_f32(s2, s3)), s_d8[0][0])
+                    );
+                    for (int row = 2; row < 8; row += 2) {
+                        float32x4_t acc = vmulq_n_f32(s0, s_d8[row][0]);
+                        acc = MC_NEON_FMA(acc, s1, vdupq_n_f32(s_d8[row][1]));
+                        acc = MC_NEON_FMA(acc, s2, vdupq_n_f32(s_d8[row][2]));
+                        acc = MC_NEON_FMA(acc, s3, vdupq_n_f32(s_d8[row][3]));
+                        vst1q_f32(dst + (size_t)row * 8u + (size_t)col_base, acc);
+                    }
+                    for (int row = 1; row < 8; row += 2) {
+                        float32x4_t acc = vmulq_n_f32(d0, s_d8[row][0]);
+                        acc = MC_NEON_FMA(acc, d1, vdupq_n_f32(s_d8[row][1]));
+                        acc = MC_NEON_FMA(acc, d2, vdupq_n_f32(s_d8[row][2]));
+                        acc = MC_NEON_FMA(acc, d3, vdupq_n_f32(s_d8[row][3]));
+                        vst1q_f32(dst + (size_t)row * 8u + (size_t)col_base, acc);
+                    }
+                }
+#else
                 for (int col = 0; col < 8; ++col) {
                     float col_in[8];
                     float col_out[8];
@@ -940,6 +1258,7 @@ NMR_API int32_t nmr_dct8_2d_cpu(
                     dct8_1d_fwd(col_in, col_out);
                     for (int r = 0; r < 8; ++r) dst[r * 8 + col] = col_out[r];
                 }
+#endif
             }
         }
     }
@@ -965,7 +1284,7 @@ NMR_API int32_t nmr_idct8_2d_cpu(
     const size_t plane_sz = (size_t)h * (size_t)w;
 
     for (int32_t k = 0; k < c; ++k) {
-        float *plane = out_chw + (size_t)k * plane_sz;
+        float * restrict plane = out_chw + (size_t)k * plane_sz;
         for (int32_t by = 0; by < bh; ++by) {
             const int32_t y0 = by * 8;
             if (y0 >= h) break;
@@ -975,14 +1294,126 @@ NMR_API int32_t nmr_idct8_2d_cpu(
                 if (x0 >= w) break;
                 const int32_t c_lim = (x0 + 8 <= w) ? 8 : (w - x0);
 
-                const float *src = blks + (((size_t)k * (size_t)bh + (size_t)by) * (size_t)bw + (size_t)bx) * 64u;
+                const float * restrict src = blks + (((size_t)k * (size_t)bh + (size_t)by) * (size_t)bw + (size_t)bx) * 64u;
+                if (idct8_ac_is_zero(src)) {
+                    if (src[0] == 0.0f) {
+                        for (int32_t r = 0; r < r_lim; ++r) {
+                            memset(
+                                plane + (size_t)(y0 + r) * (size_t)w + (size_t)x0,
+                                0,
+                                (size_t)c_lim * sizeof(float)
+                            );
+                        }
+                    } else {
+                        const float dc_fill = src[0] * s_d8[0][0] * s_d8[0][0];
+#if defined(__AVX2__)
+                        if (c_lim == 8) {
+                            const __m256 v_dc = _mm256_set1_ps(dc_fill);
+                            for (int32_t r = 0; r < r_lim; ++r) {
+                                _mm256_storeu_ps(plane + (size_t)(y0 + r) * (size_t)w + (size_t)x0, v_dc);
+                            }
+                            continue;
+                        }
+#elif defined(__ARM_NEON)
+                        if (c_lim == 8) {
+                            const float32x4_t v_dc = vdupq_n_f32(dc_fill);
+                            for (int32_t r = 0; r < r_lim; ++r) {
+                                float * restrict dst_row = plane + (size_t)(y0 + r) * (size_t)w + (size_t)x0;
+                                vst1q_f32(dst_row, v_dc);
+                                vst1q_f32(dst_row + 4, v_dc);
+                            }
+                            continue;
+                        }
+#elif defined(__wasm_simd128__)
+                        if (c_lim == 8) {
+                            const v128_t v_dc = wasm_f32x4_splat(dc_fill);
+                            for (int32_t r = 0; r < r_lim; ++r) {
+                                float * restrict dst_row = plane + (size_t)(y0 + r) * (size_t)w + (size_t)x0;
+                                wasm_v128_store(dst_row, v_dc);
+                                wasm_v128_store(dst_row + 4, v_dc);
+                            }
+                            continue;
+                        }
+#endif
+                        for (int32_t r = 0; r < r_lim; ++r) {
+                            float * restrict dst_row = plane + (size_t)(y0 + r) * (size_t)w + (size_t)x0;
+                            for (int32_t col = 0; col < c_lim; ++col) {
+                                dst_row[col] = dc_fill;
+                            }
+                        }
+                    }
+                    continue;
+                }
+
                 float tmp[8][8];
                 for (int r = 0; r < 8; ++r) {
                     dct8_1d_inv(src + r * 8, tmp[r]);
                 }
 
                 float blk_out[8][8];
-#if defined(__wasm_simd128__)
+#if defined(__AVX2__)
+                __m256 r0 = _mm256_loadu_ps(tmp[0]);
+                __m256 r1 = _mm256_loadu_ps(tmp[1]);
+                __m256 r2 = _mm256_loadu_ps(tmp[2]);
+                __m256 r3 = _mm256_loadu_ps(tmp[3]);
+                __m256 r4 = _mm256_loadu_ps(tmp[4]);
+                __m256 r5 = _mm256_loadu_ps(tmp[5]);
+                __m256 r6 = _mm256_loadu_ps(tmp[6]);
+                __m256 r7 = _mm256_loadu_ps(tmp[7]);
+                if (r_lim == 8 && c_lim == 8) {
+                    for (int n = 0; n < 4; ++n) {
+                        __m256 even = _mm256_mul_ps(_mm256_set1_ps(s_d8[2][n]), r2);
+                        __m256 odd  = _mm256_mul_ps(_mm256_set1_ps(s_d8[3][n]), r3);
+                        even = MC_FMADD_PS(_mm256_set1_ps(s_d8[0][n]), r0, even);
+                        odd  = MC_FMADD_PS(_mm256_set1_ps(s_d8[1][n]), r1, odd);
+                        even = MC_FMADD_PS(_mm256_set1_ps(s_d8[4][n]), r4, even);
+                        odd  = MC_FMADD_PS(_mm256_set1_ps(s_d8[5][n]), r5, odd);
+                        even = MC_FMADD_PS(_mm256_set1_ps(s_d8[6][n]), r6, even);
+                        odd  = MC_FMADD_PS(_mm256_set1_ps(s_d8[7][n]), r7, odd);
+
+                        _mm256_storeu_ps(plane + (size_t)(y0 + n) * (size_t)w + (size_t)x0, _mm256_add_ps(even, odd));
+                        _mm256_storeu_ps(plane + (size_t)(y0 + 7 - n) * (size_t)w + (size_t)x0, _mm256_sub_ps(even, odd));
+                    }
+                    continue;
+                }
+                for (int n = 0; n < 4; ++n) {
+                    __m256 even = _mm256_mul_ps(_mm256_set1_ps(s_d8[2][n]), r2);
+                    __m256 odd  = _mm256_mul_ps(_mm256_set1_ps(s_d8[3][n]), r3);
+                    even = MC_FMADD_PS(_mm256_set1_ps(s_d8[0][n]), r0, even);
+                    odd  = MC_FMADD_PS(_mm256_set1_ps(s_d8[1][n]), r1, odd);
+                    even = MC_FMADD_PS(_mm256_set1_ps(s_d8[4][n]), r4, even);
+                    odd  = MC_FMADD_PS(_mm256_set1_ps(s_d8[5][n]), r5, odd);
+                    even = MC_FMADD_PS(_mm256_set1_ps(s_d8[6][n]), r6, even);
+                    odd  = MC_FMADD_PS(_mm256_set1_ps(s_d8[7][n]), r7, odd);
+
+                    _mm256_storeu_ps(blk_out[n], _mm256_add_ps(even, odd));
+                    _mm256_storeu_ps(blk_out[7 - n], _mm256_sub_ps(even, odd));
+                }
+#elif defined(__ARM_NEON)
+                for (int col_base = 0; col_base < 8; col_base += 4) {
+                    float32x4_t r0 = vld1q_f32(&tmp[0][col_base]);
+                    float32x4_t r1 = vld1q_f32(&tmp[1][col_base]);
+                    float32x4_t r2 = vld1q_f32(&tmp[2][col_base]);
+                    float32x4_t r3 = vld1q_f32(&tmp[3][col_base]);
+                    float32x4_t r4 = vld1q_f32(&tmp[4][col_base]);
+                    float32x4_t r5 = vld1q_f32(&tmp[5][col_base]);
+                    float32x4_t r6 = vld1q_f32(&tmp[6][col_base]);
+                    float32x4_t r7 = vld1q_f32(&tmp[7][col_base]);
+                    for (int n = 0; n < 4; ++n) {
+                        float32x4_t even = vmulq_n_f32(r2, s_d8[2][n]);
+                        float32x4_t odd  = vmulq_n_f32(r3, s_d8[3][n]);
+                        even = MC_NEON_FMA(even, r0, vdupq_n_f32(s_d8[0][n]));
+                        odd  = MC_NEON_FMA(odd,  r1, vdupq_n_f32(s_d8[1][n]));
+                        even = MC_NEON_FMA(even, r4, vdupq_n_f32(s_d8[4][n]));
+                        odd  = MC_NEON_FMA(odd,  r5, vdupq_n_f32(s_d8[5][n]));
+                        even = MC_NEON_FMA(even, r6, vdupq_n_f32(s_d8[6][n]));
+                        odd  = MC_NEON_FMA(odd,  r7, vdupq_n_f32(s_d8[7][n]));
+
+                        vst1q_f32(&blk_out[n][col_base], vaddq_f32(even, odd));
+                        vst1q_f32(&blk_out[7 - n][col_base], vsubq_f32(even, odd));
+                    }
+                }
+#elif defined(__wasm_simd128__)
                 for (int col_base = 0; col_base < 8; col_base += 4) {
                     v128_t r0 = wasm_v128_load(&tmp[0][col_base]);
                     v128_t r1 = wasm_v128_load(&tmp[1][col_base]);
@@ -1017,7 +1448,7 @@ NMR_API int32_t nmr_idct8_2d_cpu(
                 }
 #endif
 
-                for (int r = 0; r < r_lim; ++r) {
+                for (int32_t r = 0; r < r_lim; ++r) {
                     memcpy(plane + (size_t)(y0 + r) * (size_t)w + (size_t)x0, blk_out[r], (size_t)c_lim * sizeof(float));
                 }
             }

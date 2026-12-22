@@ -22,49 +22,49 @@
         "n_chunks": 17,
         "n_blocks": 6,
         "n_rgb_frames": 65,
-        "wire_bytes": 187899,
-        "kbps_full": 346.89,
-        "kbps_tier0_base": 168.03,
-        "kbps_tier1_mid": 277.01,
+        "wire_bytes": 188140,
+        "kbps_full": 347.34,
+        "kbps_tier0_base": 168.2,
+        "kbps_tier1_mid": 277.38,
         "tier_bytes": {
-          "tier0_base": 86099,
-          "tier1_mid": 59028,
-          "tier2_detail": 37853,
-          "motion_and_headers": 3667
+          "tier0_base": 86197,
+          "tier1_mid": 59139,
+          "tier2_detail": 37894,
+          "motion_and_headers": 3658
         },
-        "pack_ms_mean_block": 18.22,
-        "pack_ms_p95_block": 19.98,
-        "pack_ms_total": 109.33,
+        "pack_ms_mean_block": 11.58,
+        "pack_ms_p95_block": 13.1,
+        "pack_ms_total": 69.47,
         "server_gpu_vram_mb": 0.0
       },
       "pixel_baseline": {
         "decoder_backend": "mlx_lighttae_v2_local",
-        "vae_decode_ms_total": 3061.36,
-        "vae_decode_ms_per_block": 510.23,
+        "vae_decode_ms_total": 3504.53,
+        "vae_decode_ms_per_block": 584.09,
         "h264_webrtc": {
           "available": true,
           "codec": "libx264",
           "target_kbps": 2000,
           "wire_bytes": 1165947,
           "kbps": 2152.52,
-          "total_encode_ms": 555.85,
-          "ms_per_frame": 8.552,
-          "ms_per_block_12f": 102.62
+          "total_encode_ms": 982.71,
+          "ms_per_frame": 15.119,
+          "ms_per_block_12f": 181.42
         },
         "h264_matched_bitrate": {
           "available": true,
           "codec": "libx264",
           "target_kbps": 347,
-          "wire_bytes": 207666,
-          "kbps": 383.38,
-          "total_encode_ms": 302.54,
-          "ms_per_frame": 4.654,
-          "ms_per_block_12f": 55.85
+          "wire_bytes": 209660,
+          "kbps": 387.06,
+          "total_encode_ms": 303.57,
+          "ms_per_frame": 4.67,
+          "ms_per_block_12f": 56.04
         },
-        "post_dit_ms_per_block": 612.85
+        "post_dit_ms_per_block": 765.51
       },
-      "post_dit_latency_speedup": 33.64,
-      "bitrate_reduction_vs_webrtc_x": 6.21
+      "post_dit_latency_speedup": 66.11,
+      "bitrate_reduction_vs_webrtc_x": 6.2
     },
     {
       "clip": "cafe_conversation.nmrl",
@@ -86,24 +86,24 @@
           "tier2_detail": 48609,
           "motion_and_headers": 3547
         },
-        "pack_ms_mean_block": 24.0,
-        "pack_ms_p95_block": 29.98,
-        "pack_ms_total": 144.03,
+        "pack_ms_mean_block": 26.34,
+        "pack_ms_p95_block": 40.0,
+        "pack_ms_total": 158.02,
         "server_gpu_vram_mb": 0.0
       },
       "pixel_baseline": {
         "decoder_backend": "mlx_lighttae_v2_local",
-        "vae_decode_ms_total": 3056.93,
-        "vae_decode_ms_per_block": 509.49,
+        "vae_decode_ms_total": 3008.98,
+        "vae_decode_ms_per_block": 501.5,
         "h264_webrtc": {
           "available": true,
           "codec": "libx264",
           "target_kbps": 2000,
           "wire_bytes": 1198879,
           "kbps": 2213.32,
-          "total_encode_ms": 374.26,
-          "ms_per_frame": 5.758,
-          "ms_per_block_12f": 69.1
+          "total_encode_ms": 441.68,
+          "ms_per_frame": 6.795,
+          "ms_per_block_12f": 81.54
         },
         "h264_matched_bitrate": {
           "available": true,
@@ -111,13 +111,13 @@
           "target_kbps": 439,
           "wire_bytes": 270298,
           "kbps": 499.01,
-          "total_encode_ms": 317.55,
-          "ms_per_frame": 4.885,
-          "ms_per_block_12f": 58.62
+          "total_encode_ms": 327.92,
+          "ms_per_frame": 5.045,
+          "ms_per_block_12f": 60.54
         },
-        "post_dit_ms_per_block": 578.59
+        "post_dit_ms_per_block": 583.04
       },
-      "post_dit_latency_speedup": 24.11,
+      "post_dit_latency_speedup": 22.14,
       "bitrate_reduction_vs_webrtc_x": 5.04
     },
     {
@@ -141,37 +141,37 @@
           "motion_and_headers": 3304
         },
         "pack_ms_mean_block": 16.5,
-        "pack_ms_p95_block": 20.06,
+        "pack_ms_p95_block": 15.04,
         "pack_ms_total": 99.02,
         "server_gpu_vram_mb": 0.0
       },
       "pixel_baseline": {
         "decoder_backend": "mlx_lighttae_v2_local",
-        "vae_decode_ms_total": 2955.54,
-        "vae_decode_ms_per_block": 492.59,
+        "vae_decode_ms_total": 2928.92,
+        "vae_decode_ms_per_block": 488.15,
         "h264_webrtc": {
           "available": true,
           "codec": "libx264",
           "target_kbps": 2000,
-          "wire_bytes": 1201965,
-          "kbps": 2219.01,
-          "total_encode_ms": 393.51,
-          "ms_per_frame": 6.054,
-          "ms_per_block_12f": 72.65
+          "wire_bytes": 1201586,
+          "kbps": 2218.31,
+          "total_encode_ms": 409.64,
+          "ms_per_frame": 6.302,
+          "ms_per_block_12f": 75.63
         },
         "h264_matched_bitrate": {
           "available": true,
           "codec": "libx264",
           "target_kbps": 339,
-          "wire_bytes": 204499,
-          "kbps": 377.54,
-          "total_encode_ms": 309.64,
-          "ms_per_frame": 4.764,
-          "ms_per_block_12f": 57.16
+          "wire_bytes": 204698,
+          "kbps": 377.9,
+          "total_encode_ms": 307.1,
+          "ms_per_frame": 4.725,
+          "ms_per_block_12f": 56.7
         },
-        "post_dit_ms_per_block": 565.24
+        "post_dit_ms_per_block": 563.78
       },
-      "post_dit_latency_speedup": 34.26,
+      "post_dit_latency_speedup": 34.17,
       "bitrate_reduction_vs_webrtc_x": 6.55
     }
   ]

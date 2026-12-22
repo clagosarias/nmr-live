@@ -26,8 +26,13 @@
 
 #if defined(__GNUC__) || defined(__clang__)
 #define NMR_API __attribute__((visibility("default")))
+#define NMR_ALWAYS_INLINE static inline __attribute__((always_inline))
+#elif defined(_MSC_VER)
+#define NMR_API
+#define NMR_ALWAYS_INLINE static __forceinline
 #else
 #define NMR_API
+#define NMR_ALWAYS_INLINE static inline
 #endif
 
 #if defined(__wasm__)
@@ -51,8 +56,10 @@
 #if defined(__AVX2__)
 #if defined(__FMA__)
 #define MC_FMADD_PS(a, b, c) _mm256_fmadd_ps((a), (b), (c))
+#define MC_FMADD_PS128(a, b, c) _mm_fmadd_ps((a), (b), (c))
 #else
 #define MC_FMADD_PS(a, b, c) _mm256_add_ps(_mm256_mul_ps((a), (b)), (c))
+#define MC_FMADD_PS128(a, b, c) _mm_add_ps(_mm_mul_ps((a), (b)), (c))
 #endif
 #elif defined(__ARM_NEON)
 #if defined(__ARM_FEATURE_FMA) || defined(__aarch64__)
@@ -64,12 +71,61 @@
 #define MC_WASM_FMA(acc, a, b) wasm_f32x4_add((acc), wasm_f32x4_mul((a), (b)))
 #endif
 
-typedef void (*nmr_work_fn)(int tid, int n_threads, void *ctx);
+/* Shared 128-bit float32x4 helpers for AVX2, NEON, and WASM SIMD128.
+ * mc_f32x4_lerp matches compiler FP contraction for `w0 * x0 + w1 * x1` on
+ * FMA-capable native targets (x86_64 __FMA__ / ARM64 NEON) and uses separate
+ * mul/add on non-FMA targets (e.g. WASM SIMD128) for bit-exact scalar parity.
+ */
+#if defined(__AVX2__)
+#define MC_HAS_SIMD_F32X4 1
+typedef __m128 mc_f32x4_t;
+static inline mc_f32x4_t mc_f32x4_loadu(const float *p) { return _mm_loadu_ps(p); }
+static inline void mc_f32x4_storeu(float *p, mc_f32x4_t v) { _mm_storeu_ps(p, v); }
+static inline mc_f32x4_t mc_f32x4_splat(float x) { return _mm_set1_ps(x); }
+static inline mc_f32x4_t mc_f32x4_set(float a, float b, float c, float d) { return _mm_setr_ps(a, b, c, d); }
+static inline mc_f32x4_t mc_f32x4_add(mc_f32x4_t a, mc_f32x4_t b) { return _mm_add_ps(a, b); }
+static inline mc_f32x4_t mc_f32x4_mul(mc_f32x4_t a, mc_f32x4_t b) { return _mm_mul_ps(a, b); }
+static inline mc_f32x4_t mc_f32x4_lerp(mc_f32x4_t w0, mc_f32x4_t x0, mc_f32x4_t w1, mc_f32x4_t x1) {
+#if defined(__FMA__)
+    return _mm_fmadd_ps(w0, x0, _mm_mul_ps(w1, x1));
+#else
+    return _mm_add_ps(_mm_mul_ps(w0, x0), _mm_mul_ps(w1, x1));
+#endif
+}
+#elif defined(__ARM_NEON)
+#define MC_HAS_SIMD_F32X4 1
+typedef float32x4_t mc_f32x4_t;
+static inline mc_f32x4_t mc_f32x4_loadu(const float *p) { return vld1q_f32(p); }
+static inline void mc_f32x4_storeu(float *p, mc_f32x4_t v) { vst1q_f32(p, v); }
+static inline mc_f32x4_t mc_f32x4_splat(float x) { return vdupq_n_f32(x); }
+static inline mc_f32x4_t mc_f32x4_set(float a, float b, float c, float d) {
+    const float tmp[4] = {a, b, c, d};
+    return vld1q_f32(tmp);
+}
+static inline mc_f32x4_t mc_f32x4_add(mc_f32x4_t a, mc_f32x4_t b) { return vaddq_f32(a, b); }
+static inline mc_f32x4_t mc_f32x4_mul(mc_f32x4_t a, mc_f32x4_t b) { return vmulq_f32(a, b); }
+static inline mc_f32x4_t mc_f32x4_lerp(mc_f32x4_t w0, mc_f32x4_t x0, mc_f32x4_t w1, mc_f32x4_t x1) {
+#if defined(__ARM_FEATURE_FMA) || defined(__aarch64__)
+    return vfmaq_f32(vmulq_f32(w1, x1), w0, x0);
+#else
+    return vaddq_f32(vmulq_f32(w0, x0), vmulq_f32(w1, x1));
+#endif
+}
+#elif defined(__wasm_simd128__)
+#define MC_HAS_SIMD_F32X4 1
+typedef v128_t mc_f32x4_t;
+static inline mc_f32x4_t mc_f32x4_loadu(const float *p) { return wasm_v128_load(p); }
+static inline void mc_f32x4_storeu(float *p, mc_f32x4_t v) { wasm_v128_store(p, v); }
+static inline mc_f32x4_t mc_f32x4_splat(float x) { return wasm_f32x4_splat(x); }
+static inline mc_f32x4_t mc_f32x4_set(float a, float b, float c, float d) { return wasm_f32x4_make(a, b, c, d); }
+static inline mc_f32x4_t mc_f32x4_add(mc_f32x4_t a, mc_f32x4_t b) { return wasm_f32x4_add(a, b); }
+static inline mc_f32x4_t mc_f32x4_mul(mc_f32x4_t a, mc_f32x4_t b) { return wasm_f32x4_mul(a, b); }
+static inline mc_f32x4_t mc_f32x4_lerp(mc_f32x4_t w0, mc_f32x4_t x0, mc_f32x4_t w1, mc_f32x4_t x1) {
+    return wasm_f32x4_add(wasm_f32x4_mul(w0, x0), wasm_f32x4_mul(w1, x1));
+}
+#endif
 
-typedef struct {
-    uint32_t mult;
-    uint32_t shift;
-} RcpDiv;
+typedef void (*nmr_work_fn)(int tid, int n_threads, void *ctx);
 
 typedef struct {
     uint16_t p;
@@ -137,7 +193,8 @@ extern const uint8_t V3_SHIFT_LUT[32];
 extern const float s_d8[8][8];
 
 #if !defined(NMR_DECODER_ONLY)
-extern RcpDiv s_rcp_div[PROB_SCALE + 1];
+extern uint32_t s_rcp_mult[PROB_SCALE + 1];
+extern uint8_t s_rcp_shift[PROB_SCALE + 1];
 extern double s_freq_bits[PROB_SCALE + 1];
 #if !defined(NMR_DISABLE_LEGACY_V12)
 extern double s_eob_mean[128];
@@ -202,6 +259,27 @@ extern NMR_API int32_t rans_decode_blocks(
 /* Shared internal 1D forward 8x8 DCT helper (defined in dct_rdoq.c). */
 #if !defined(NMR_DECODER_ONLY)
 extern void dct8_1d_fwd(const float x[8], float y[8]);
+
+static inline void dct8_1d_fwd_inline(const float x[8], float y[8]) {
+    const float s0 = x[0] + x[7];
+    const float s1 = x[1] + x[6];
+    const float s2 = x[2] + x[5];
+    const float s3 = x[3] + x[4];
+    const float d0 = x[0] - x[7];
+    const float d1 = x[1] - x[6];
+    const float d2 = x[2] - x[5];
+    const float d3 = x[3] - x[4];
+
+    y[0] = s_d8[0][0] * (s0 + s1 + s2 + s3);
+    y[2] = s_d8[2][0] * s0 + s_d8[2][1] * s1 + s_d8[2][2] * s2 + s_d8[2][3] * s3;
+    y[4] = s_d8[4][0] * s0 + s_d8[4][1] * s1 + s_d8[4][2] * s2 + s_d8[4][3] * s3;
+    y[6] = s_d8[6][0] * s0 + s_d8[6][1] * s1 + s_d8[6][2] * s2 + s_d8[6][3] * s3;
+
+    y[1] = s_d8[1][0] * d0 + s_d8[1][1] * d1 + s_d8[1][2] * d2 + s_d8[1][3] * d3;
+    y[3] = s_d8[3][0] * d0 + s_d8[3][1] * d1 + s_d8[3][2] * d2 + s_d8[3][3] * d3;
+    y[5] = s_d8[5][0] * d0 + s_d8[5][1] * d1 + s_d8[5][2] * d2 + s_d8[5][3] * d3;
+    y[7] = s_d8[7][0] * d0 + s_d8[7][1] * d1 + s_d8[7][2] * d2 + s_d8[7][3] * d3;
+}
 extern NMR_API int32_t rans_rdoq_prune_blocks_ex(
     const float *blks,
     int16_t *q_blocks,
@@ -513,8 +591,7 @@ static inline void rans_enc_put(
         *(--(*ptr)) = (uint8_t)(s & 0xFFu);
         s >>= 8;
     }
-    RcpDiv d = s_rcp_div[freq];
-    uint32_t q = (uint32_t)(((uint64_t)s * (uint64_t)d.mult) >> d.shift);
+    uint32_t q = (uint32_t)(((uint64_t)s * (uint64_t)s_rcp_mult[freq]) >> s_rcp_shift[freq]);
     uint32_t r = s - q * (uint32_t)freq;
     *state = (q << PROB_BITS) + r + (uint32_t)start;
 }
@@ -632,6 +709,17 @@ static inline void v3_ctx_reset(v3_ctx_t *ctx) {
         p[i].p = (uint16_t)(PROB_SCALE >> 1);
         p[i].n = 0u;
     }
+}
+
+static inline int nmr_floor_log2_u32(uint32_t u) {
+    if (u <= 1u) return 0;
+#if defined(__GNUC__) || defined(__clang__)
+    return (int)(sizeof(unsigned int) * 8u - 1u) - __builtin_clz((unsigned int)u);
+#else
+    int nb = 0;
+    while ((u >> (nb + 1)) != 0u) nb++;
+    return nb;
+#endif
 }
 
 static inline int v3_eob_to_pt(int eob) {

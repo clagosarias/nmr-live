@@ -33,6 +33,7 @@ from nmr_live.rans import (
     encode_mv8_2d_median_c,
     klt_project_f32_c,
     quantize_v2_blocks_c,
+    sum_sq_f32_c,
 )
 
 
@@ -246,3 +247,134 @@ def _measure_klt_drift(
     blk_mean = blk64.mean(axis=(1, 2, 3))
     mean_shift = float(np.linalg.norm((blk_mean - means64) * ch_w64))
     return leak, mean_shift
+
+
+def _fit_klt_from_weighted_cov(cov_w: np.ndarray) -> np.ndarray:
+    """Fit orthonormal ``[C, C]`` KLT basis from a symmetric weighted ``float64`` covariance matrix."""
+    cov64 = np.asarray(cov_w, dtype=np.float64)
+    c = int(cov64.shape[0])
+    with np.errstate(under="ignore", over="ignore", invalid="ignore"):
+        sym = 0.5 * (cov64 + cov64.T)
+        if not np.all(np.isfinite(sym)) or float(np.linalg.norm(sym, "fro")) <= 1e-18:
+            return np.eye(c, dtype=np.float32)
+        eigvals, eigvecs = np.linalg.eigh(sym)
+        order = np.argsort(eigvals)[::-1]
+        u = eigvecs[:, order].T.astype(np.float32)
+    for k in range(c):
+        idx = int(np.argmax(np.abs(u[k])))
+        if u[k, idx] < 0.0:
+            u[k] *= -1.0
+    return u
+
+
+def _estimate_klt_refresh_rd_gain(
+    cov_w: np.ndarray,
+    old_means: np.ndarray,
+    old_klt_u: np.ndarray,
+    new_means: np.ndarray,
+    new_klt_u: np.ndarray,
+    ch_w: np.ndarray,
+    base_step: float,
+    *,
+    lat_h: int,
+    lat_w: int,
+    horizon_chunks: int,
+    is_intra_transition: bool,
+    temporal_var_ratio: float = 0.20,
+    transition_extra_bytes: float = 0.0,
+) -> float:
+    """Estimate net byte-equivalent R-D gain of switching KLT basis over ``horizon_chunks``.
+
+    Compares projected intra and multi-chunk P-residual KLT decorrelation savings (plus DC mean-shift
+    compaction) against the embedded ``_klt_refresh_header_nbytes(C)`` transform header cost and any
+    measured ``transition_extra_bytes`` (transition chunk rate + distortion delta excluding header).
+    Returns positive bytes when the refresh is R-D beneficial.
+    """
+    cov64 = np.asarray(cov_w, dtype=np.float64)
+    c = int(cov64.shape[0])
+    hdr_bytes = float(_klt_refresh_header_nbytes(c))
+    if horizon_chunks <= 0 or lat_h <= 0 or lat_w <= 0 or base_step <= 0.0:
+        return -hdr_bytes - float(transition_extra_bytes)
+
+    old_u64 = np.asarray(old_klt_u, dtype=np.float64)
+    new_u64 = np.asarray(new_klt_u, dtype=np.float64)
+    w64 = np.asarray(ch_w, dtype=np.float64)
+
+    with np.errstate(under="ignore", over="ignore", divide="ignore", invalid="ignore"):
+        var_old = np.maximum(0.0, np.einsum("ij,jk,ik->i", old_u64, cov64, old_u64))
+        var_new = np.maximum(0.0, np.einsum("ij,jk,ik->i", new_u64, cov64, new_u64))
+        if not (np.all(np.isfinite(var_old)) and np.all(np.isfinite(var_new))):
+            return -hdr_bytes - float(transition_extra_bytes)
+
+        shift_w = (np.asarray(new_means, dtype=np.float64) - np.asarray(old_means, dtype=np.float64)) * w64
+        shift_old = old_u64 @ shift_w
+        dc_shift_var = np.where(np.isfinite(shift_old), shift_old * shift_old, 0.0)
+
+        # Effective deadzone/RDOQ quantization noise floor in weighted KLT space
+        q_floor = max(1e-12, (float(base_step) ** 2) / 6.0)
+        n_pix = float(lat_h * lat_w)
+        n_blks = float(((lat_h + 7) // 8) * ((lat_w + 7) // 8))
+
+        intra_bytes = 0.0
+        p_chunks = int(horizon_chunks)
+        if is_intra_transition:
+            bits_ac = 0.5 * float(np.sum(np.log2((var_old + q_floor) / (var_new + q_floor))))
+            bits_dc = 0.5 * float(np.sum(np.log2((var_old + dc_shift_var + q_floor) / (var_new + q_floor))))
+            intra_bytes = (0.35 * n_pix * max(0.0, bits_ac) + n_blks * max(0.0, bits_dc)) / 8.0
+            p_chunks = max(0, p_chunks - 1)
+
+        alpha_res = float(np.clip(temporal_var_ratio, 0.04, 1.0))
+        bits_p = 0.5 * float(np.sum(np.log2((alpha_res * var_old + q_floor) / (alpha_res * var_new + q_floor))))
+        p_bytes = p_chunks * (0.30 * n_pix * max(0.0, bits_p)) / 8.0
+
+        dc_p_bits = 0.5 * float(
+            np.sum(np.log2((alpha_res * var_old + 0.25 * dc_shift_var + q_floor) / (alpha_res * var_new + q_floor)))
+        )
+        p_dc_bytes = p_chunks * (n_blks * max(0.0, dc_p_bits)) / 8.0
+
+    projected_savings = intra_bytes + p_bytes + p_dc_bytes
+    if not np.isfinite(projected_savings):
+        return -hdr_bytes - float(transition_extra_bytes)
+    return float(projected_savings - hdr_bytes - float(transition_extra_bytes))
+
+
+def _detect_offline_scene_cuts(
+    z_cthw: np.ndarray,
+    ch_w: np.ndarray,
+    *,
+    min_segment_chunks: int = 4,
+    rel_diff_thresh: float = 0.85,
+    mean_shift_thresh: float = 0.80,
+) -> list[int]:
+    """Lightweight pre-pass detecting candidate hard scene-cut chunk indices for offline KLT segmentation."""
+    _, n_chunks, _, _ = z_cthw.shape
+    if n_chunks < 2 * min_segment_chunks:
+        return []
+
+    w32 = np.asarray(ch_w, dtype=np.float32)
+    w64 = np.asarray(ch_w, dtype=np.float64)
+    # Skip t < min_segment_chunks (avoids Wan 2.1 1-frame initial latent boundary at t=0->1)
+    means_t = z_cthw.mean(axis=(2, 3), dtype=np.float64)  # [C, T]
+
+    cuts: list[int] = []
+    last_cut = 0
+    for t in range(min_segment_chunks, n_chunks - min_segment_chunks + 1):
+        if t - last_cut < min_segment_chunks:
+            continue
+        cur = z_cthw[:, t, :, :]
+        prev = z_cthw[:, t - 1, :, :]
+        diff_w = (cur - prev) * w32[:, None, None]
+        cur_w = cur * w32[:, None, None]
+        cur_e = sum_sq_f32_c(cur_w)
+        if cur_e <= 1e-12:
+            continue
+        diff_e = sum_sq_f32_c(diff_w)
+        rel_diff = float(np.sqrt(diff_e / cur_e))
+        if rel_diff <= rel_diff_thresh:
+            continue
+        step_msh = float(np.linalg.norm((means_t[:, t] - means_t[:, t - 1]) * w64))
+        if step_msh > mean_shift_thresh or rel_diff > 1.15:
+            cuts.append(t)
+            last_cut = t
+    return cuts
+
