@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="340" viewBox="0 0 840 340" role="img" aria-label="Zero-Wire-Cost MC-SLERP Held-Out Interpolation Fidelity">
+<style>
+  text { font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Helvetica Neue', Arial, sans-serif; fill: #1F2937; }
+  .title { font-size: 14px; font-weight: 700; }
+  .subtitle { font-size: 11px; fill: #4B5563; }
+  .axis { font-size: 10.5px; fill: #374151; font-weight: 600; }
+  .tick { font-size: 9.5px; fill: #4B5563; }
+  .val { font-size: 9px; font-weight: 600; fill: #111827; }
+  .legend { font-size: 10px; fill: #1F2937; }
+  .badge { font-size: 9.5px; font-weight: 600; fill: #065F46; }
+</style>
+<rect x="0" y="0" width="840" height="340" fill="#FFFFFF" rx="6"/>
+<text x="24" y="26" class="title">Motion-Compensated SLERP (MC-SLERP) Held-Out Frame Reconstruction (6-Demo Mean)</text>
+<text x="24" y="42" class="subtitle">Reuses decoded quarter-pel OBMC motion vectors at 0 B wire overhead (697 B/P-chunk MV RAM, 0.286 ms/mid in WASM)</text>
+<rect x="66" y="68" width="740" height="206" fill="#F9FAFB" stroke="#E5E7EB"/>
+<line x1="66" y1="274.0" x2="806" y2="274.0" stroke="#E5E7EB" stroke-dasharray="3,3"/>
+<text x="58" y="277.0" text-anchor="end" class="tick">22</text>
+<line x1="66" y1="232.8" x2="806" y2="232.8" stroke="#E5E7EB" stroke-dasharray="3,3"/>
+<text x="58" y="235.8" text-anchor="end" class="tick">24</text>
+<line x1="66" y1="191.6" x2="806" y2="191.6" stroke="#E5E7EB" stroke-dasharray="3,3"/>
+<text x="58" y="194.6" text-anchor="end" class="tick">26</text>
+<line x1="66" y1="150.4" x2="806" y2="150.4" stroke="#E5E7EB" stroke-dasharray="3,3"/>
+<text x="58" y="153.4" text-anchor="end" class="tick">28</text>
+<line x1="66" y1="109.2" x2="806" y2="109.2" stroke="#E5E7EB" stroke-dasharray="3,3"/>
+<text x="58" y="112.2" text-anchor="end" class="tick">30</text>
+<line x1="66" y1="68.0" x2="806" y2="68.0" stroke="#E5E7EB" stroke-dasharray="3,3"/>
+<text x="58" y="71.0" text-anchor="end" class="tick">32</text>
+<text x="20" y="171.0" text-anchor="middle" transform="rotate(-90 20 171.0)" class="axis">Held-Out Reconstruction PSNR (dB)</text>
+<rect x="107.3" y="110.7" width="48" height="163.3" fill="#56B4E9" rx="3"/>
+<text x="131.3" y="105.7" text-anchor="middle" class="val">29.93</text>
+<rect x="165.3" y="118.9" width="48" height="155.1" fill="#E69F00" rx="3"/>
+<text x="189.3" y="113.9" text-anchor="middle" class="val">29.53</text>
+<rect x="223.3" y="102.0" width="48" height="172.0" fill="#009E73" rx="3"/>
+<text x="247.3" y="97.0" text-anchor="middle" class="val">30.35</text>
+<text x="189.3" y="292" text-anchor="middle" class="axis">Latent Space (16-ch)</text>
+<text x="189.3" y="307" text-anchor="middle" class="badge">+0.821 dB vs SLERP</text>
+<rect x="354.0" y="216.3" width="48" height="57.7" fill="#56B4E9" rx="3"/>
+<text x="378.0" y="211.3" text-anchor="middle" class="val">24.80</text>
+<rect x="412.0" y="222.2" width="48" height="51.8" fill="#E69F00" rx="3"/>
+<text x="436.0" y="217.2" text-anchor="middle" class="val">24.51</text>
+<rect x="470.0" y="198.9" width="48" height="75.1" fill="#009E73" rx="3"/>
+<text x="494.0" y="193.9" text-anchor="middle" class="val">25.64</text>
+<text x="436.0" y="292" text-anchor="middle" class="axis">LightTAE v2 RGB (MLX)</text>
+<text x="436.0" y="307" text-anchor="middle" class="badge">+1.132 dB vs SLERP</text>
+<rect x="600.7" y="227.6" width="48" height="46.4" fill="#56B4E9" rx="3"/>
+<text x="624.7" y="222.6" text-anchor="middle" class="val">24.25</text>
+<rect x="658.7" y="233.1" width="48" height="40.9" fill="#E69F00" rx="3"/>
+<text x="682.7" y="228.1" text-anchor="middle" class="val">23.99</text>
+<rect x="716.7" y="212.8" width="48" height="61.2" fill="#009E73" rx="3"/>
+<text x="740.7" y="207.8" text-anchor="middle" class="val">24.97</text>
+<text x="682.7" y="292" text-anchor="middle" class="axis">LightVAE-Pro RGB (MLX)</text>
+<text x="682.7" y="307" text-anchor="middle" class="badge">+0.983 dB vs SLERP</text>
+<rect x="514" y="76" width="284" height="28" fill="#FFFFFF" stroke="#E5E7EB" rx="4"/>
+<rect x="526" y="84" width="12" height="12" fill="#56B4E9" rx="2"/>
+<text x="543" y="94" class="legend">LERP</text>
+<rect x="618" y="84" width="12" height="12" fill="#E69F00" rx="2"/>
+<text x="635" y="94" class="legend">SLERP</text>
+<rect x="710" y="84" width="12" height="12" fill="#009E73" rx="2"/>
+<text x="727" y="94" class="legend">MC-SLERP (Ours)</text>
+</svg>

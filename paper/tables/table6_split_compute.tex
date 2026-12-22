@@ -1,0 +1,15 @@
+\begin{table}[t]
+\centering
+\caption{Split-Compute Post-DiT Verification (Apple M4 local dry-run, $832{\times}480$ Q3; drop \texttt{cloud\_split\_compute\_cuda.json} from \texttt{--mode cuda} for H100/L40S 3D-VAE VRAM).}
+\label{tab:split-compute}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrrr}
+\toprule
+Clip ($832{\times}480$) & NMR2.5 Pack & Local VAE+H.264 & Speedup & NMR Full/T0 (kbps) & H.264 Live (kbps) \\
+\midrule
+\texttt{alpine\_lake.nmrl} & 18.2\,ms & 612.9\,ms & \textbf{33.6$\times$} & 347 / 168 & 2153 \\
+\texttt{cafe\_conversation.nmrl} & 24.0\,ms & 578.6\,ms & \textbf{24.1$\times$} & 439 / 219 & 2213 \\
+\texttt{golden\_retriever\_meadow.nmrl} & 16.5\,ms & 565.2\,ms & \textbf{34.3$\times$} & 339 / 163 & 2219 \\
+\bottomrule
+\end{tabular}}
+\end{table}

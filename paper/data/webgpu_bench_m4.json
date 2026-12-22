@@ -1,0 +1,200 @@
+{
+  "clip": "alpine_lake.nmrl",
+  "resolution": "832x480",
+  "latentShape": "16x60x104",
+  "chunks": 17,
+  "frames": 65,
+  "capabilities": {
+    "f16": true,
+    "subgroups": true,
+    "dot4": true,
+    "timestampQuery": true,
+    "subgroupMinSize": 32,
+    "subgroupMaxSize": 32,
+    "vendor": "apple",
+    "architecture": "metal-3"
+  },
+  "accelResults": {
+    "f16": {
+      "activeMode": "f16",
+      "wallMedianMs": 129.81425000000002,
+      "wallMeanMs": 129.82745833333337,
+      "fps": 30.813258174661097,
+      "parity": {
+        "maxDiff": 0,
+        "psnrDb": "Infinity"
+      },
+      "gpuProfile": {
+        "totalPasses": 318,
+        "activeGpuMs": 128.909312,
+        "spanGpuMs": 130.351104,
+        "byTag": {
+          "prep": {
+            "passes": 1,
+            "ms": 0
+          },
+          "stem": {
+            "passes": 1,
+            "ms": 0.589824
+          },
+          "winoIn": {
+            "passes": 99,
+            "ms": 21.23366400000001
+          },
+          "winoGemm": {
+            "passes": 99,
+            "ms": 59.89990399999992
+          },
+          "winoOut": {
+            "passes": 99,
+            "ms": 17.563647999999983
+          },
+          "poly": {
+            "passes": 11,
+            "ms": 26.083327999999998
+          },
+          "final": {
+            "passes": 8,
+            "ms": 3.538944
+          }
+        }
+      }
+    },
+    "subgroups": {
+      "activeMode": "subgroups",
+      "wallMedianMs": 131.61541699999998,
+      "wallMeanMs": 131.5952778333334,
+      "fps": 30.39157639108495,
+      "parity": {
+        "maxDiff": 0,
+        "psnrDb": "Infinity"
+      },
+      "gpuProfile": {
+        "totalPasses": 318,
+        "activeGpuMs": 130.220032,
+        "spanGpuMs": 131.989504,
+        "byTag": {
+          "prep": {
+            "passes": 1,
+            "ms": 0
+          },
+          "stem": {
+            "passes": 1,
+            "ms": 0.589824
+          },
+          "winoIn": {
+            "passes": 99,
+            "ms": 20.578304000000017
+          },
+          "winoGemm": {
+            "passes": 99,
+            "ms": 60.489727999999936
+          },
+          "winoOut": {
+            "passes": 99,
+            "ms": 17.30150399999998
+          },
+          "poly": {
+            "passes": 11,
+            "ms": 25.821184
+          },
+          "final": {
+            "passes": 8,
+            "ms": 5.439488
+          }
+        }
+      }
+    },
+    "dot4": {
+      "activeMode": "dot4",
+      "wallMedianMs": 185.26741700000002,
+      "wallMeanMs": 185.1681525,
+      "fps": 21.590412738360786,
+      "parity": {
+        "maxDiff": 6,
+        "psnrDb": 55.660238351022606
+      },
+      "gpuProfile": {
+        "totalPasses": 318,
+        "activeGpuMs": 183.6318720000002,
+        "spanGpuMs": 185.46688,
+        "byTag": {
+          "prep": {
+            "passes": 1,
+            "ms": 0
+          },
+          "stem": {
+            "passes": 1,
+            "ms": 0.589824
+          },
+          "winoIn": {
+            "passes": 99,
+            "ms": 21.56134400000001
+          },
+          "winoGemm": {
+            "passes": 99,
+            "ms": 60.22758399999992
+          },
+          "winoOut": {
+            "passes": 99,
+            "ms": 16.58060799999998
+          },
+          "poly": {
+            "passes": 11,
+            "ms": 81.002496
+          },
+          "final": {
+            "passes": 8,
+            "ms": 3.6700160000000004
+          }
+        }
+      }
+    }
+  },
+  "pathResults": {
+    "desktop": {
+      "readbackMedianMs": 130.07183299999997,
+      "readbackFps": 30.752238265143852,
+      "directTexMedianMs": 129.39141699999982,
+      "directTexFps": 30.91395157995685,
+      "directPresent1xMedianMs": 129.45229199999994,
+      "directPresent1xFps": 30.899414279972746,
+      "directPresent2xHdMedianMs": 130.4928749999999,
+      "directPresent2xHdFps": 30.653014580297988,
+      "stagingBytesPerChunk": 12779520,
+      "directTexBytes": 6389760,
+      "presentGpuMs": {
+        "perFrame1xMs": 0.024575999999999997,
+        "perChunk1xMs": 0.09830399999999999,
+        "perFrame2xHdMs": 1.1960320000000002,
+        "perChunk2xHdMs": 4.784128000000001
+      },
+      "presentParity": {
+        "maxDiff": 0,
+        "psnrDb": "Infinity"
+      },
+      "pipelined": {
+        "chunks": 17,
+        "frames": 65,
+        "totalMs": 2169.5481249999993,
+        "msPerChunk": 127.62047794117643,
+        "fps": 29.96015587347251
+      }
+    },
+    "phone": {
+      "readbackMedianMs": 133.83887499999946,
+      "readbackFps": 29.886682774343523,
+      "directTexMedianMs": 133.24366700000064,
+      "directTexFps": 30.020188501716788,
+      "directPresent1xMedianMs": 134.4625840000008,
+      "directPresent1xFps": 29.748052439628683,
+      "directPresent2xHdMedianMs": 134.4893749999992,
+      "directPresent2xHdFps": 29.742126469098572,
+      "stagingBytesPerChunk": 1597440,
+      "directTexBytes": 1597440,
+      "presentGpuMs": null,
+      "presentParity": null,
+      "pipelined": null
+    }
+  }
+}

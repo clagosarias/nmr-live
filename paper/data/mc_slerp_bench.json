@@ -1,0 +1,781 @@
+{
+  "summary": {
+    "n_clips": 6,
+    "decoders": [
+      "lighttae",
+      "lightvae_pro"
+    ],
+    "lpips_available": false,
+    "heldout_latent_mean": {
+      "lerp": {
+        "psnr_db": 29.927,
+        "ssim": 0.8058,
+        "edge_grad_psnr_db": 30.997
+      },
+      "slerp": {
+        "psnr_db": 29.527,
+        "ssim": 0.7997,
+        "edge_grad_psnr_db": 30.734
+      },
+      "mc-slerp": {
+        "psnr_db": 30.348,
+        "ssim": 0.8157,
+        "edge_grad_psnr_db": 31.822
+      }
+    },
+    "heldout_rgb_mean": {
+      "lighttae": {
+        "lerp": {
+          "psnr_db": 24.803,
+          "ssim": 0.8399,
+          "sobel_psnr_db": 16.882,
+          "sobel_retention": 0.9083,
+          "lpips": null
+        },
+        "slerp": {
+          "psnr_db": 24.513,
+          "ssim": 0.8371,
+          "sobel_psnr_db": 16.757,
+          "sobel_retention": 0.9268,
+          "lpips": null
+        },
+        "mc-slerp": {
+          "psnr_db": 25.645,
+          "ssim": 0.8489,
+          "sobel_psnr_db": 16.961,
+          "sobel_retention": 0.8793,
+          "lpips": null
+        }
+      },
+      "lightvae_pro": {
+        "lerp": {
+          "psnr_db": 24.254,
+          "ssim": 0.8134,
+          "sobel_psnr_db": 15.929,
+          "sobel_retention": 0.9221,
+          "lpips": null
+        },
+        "slerp": {
+          "psnr_db": 23.987,
+          "ssim": 0.8121,
+          "sobel_psnr_db": 15.786,
+          "sobel_retention": 0.9393,
+          "lpips": null
+        },
+        "mc-slerp": {
+          "psnr_db": 24.97,
+          "ssim": 0.8194,
+          "sobel_psnr_db": 16.045,
+          "sobel_retention": 0.9021,
+          "lpips": null
+        }
+      }
+    },
+    "c99_ms_per_mid_mean": {
+      "lerp": 0.039,
+      "slerp": 0.247,
+      "mc-slerp": 0.341,
+      "mc-slerp-4x": 0.437
+    },
+    "wasm_ms_per_mid_mean": {
+      "lerp": 0.091,
+      "slerp": 0.061,
+      "mc-slerp": 0.286,
+      "mc-slerp-4x": 0.348
+    },
+    "mv_ram_bytes_per_p_chunk_mean": 696.9,
+    "mv_ram_pct_of_latent_mean": 0.167
+  },
+  "clips": [
+    {
+      "name": "alpine_lake.nmrl",
+      "resolution": "832x480",
+      "lat_shape": [
+        16,
+        17,
+        60,
+        104
+      ],
+      "quality": 5,
+      "flags": 0,
+      "wire_overhead_bytes": 0,
+      "mv_ram_bytes_full": 10648,
+      "mv_ram_bytes_per_p_chunk": 665.5,
+      "mv_ram_pct_of_latent": 0.157,
+      "mv_ram_bytes_even": 6136,
+      "heldout_odd_chunks": 8,
+      "heldout_latent": {
+        "lerp": {
+          "psnr_db": 32.719,
+          "ssim": 0.8634,
+          "edge_grad_psnr_db": 32.685
+        },
+        "slerp": {
+          "psnr_db": 32.476,
+          "ssim": 0.8602,
+          "edge_grad_psnr_db": 32.57
+        },
+        "mc-slerp": {
+          "psnr_db": 33.476,
+          "ssim": 0.881,
+          "edge_grad_psnr_db": 34.402
+        }
+      },
+      "heldout_rgb": {
+        "lighttae": {
+          "lerp": {
+            "psnr_db": 29.615,
+            "ssim": 0.8679,
+            "sobel_psnr_db": 19.846,
+            "sobel_retention": 0.9225,
+            "lpips": null
+          },
+          "slerp": {
+            "psnr_db": 29.401,
+            "ssim": 0.8641,
+            "sobel_psnr_db": 19.795,
+            "sobel_retention": 0.9302,
+            "lpips": null
+          },
+          "mc-slerp": {
+            "psnr_db": 31.108,
+            "ssim": 0.881,
+            "sobel_psnr_db": 20.214,
+            "sobel_retention": 0.9016,
+            "lpips": null
+          }
+        },
+        "lightvae_pro": {
+          "lerp": {
+            "psnr_db": 28.719,
+            "ssim": 0.8433,
+            "sobel_psnr_db": 18.889,
+            "sobel_retention": 0.9399,
+            "lpips": null
+          },
+          "slerp": {
+            "psnr_db": 28.541,
+            "ssim": 0.8402,
+            "sobel_psnr_db": 18.826,
+            "sobel_retention": 0.9469,
+            "lpips": null
+          },
+          "mc-slerp": {
+            "psnr_db": 29.919,
+            "ssim": 0.8529,
+            "sobel_psnr_db": 19.329,
+            "sobel_retention": 0.9269,
+            "lpips": null
+          }
+        }
+      },
+      "full_2x_lighttae": {
+        "lerp": {
+          "frames_2x": 129,
+          "sobel_vs_1x": 0.968,
+          "temporal_l1_mean": 1.909,
+          "temporal_l1_std": 0.565
+        },
+        "slerp": {
+          "frames_2x": 129,
+          "sobel_vs_1x": 0.9726,
+          "temporal_l1_mean": 1.925,
+          "temporal_l1_std": 0.546
+        },
+        "mc-slerp": {
+          "frames_2x": 129,
+          "sobel_vs_1x": 0.9599,
+          "temporal_l1_mean": 1.936,
+          "temporal_l1_std": 0.582
+        }
+      },
+      "c99_ms_per_mid": {
+        "lerp": 0.044,
+        "slerp": 0.248,
+        "mc-slerp": 0.313,
+        "mc-slerp-4x": 0.407
+      },
+      "wasm_ms_per_mid": {
+        "lerp": 0.095,
+        "slerp": 0.079,
+        "mc-slerp": 0.278,
+        "mc-slerp-4x": 0.334
+      }
+    },
+    {
+      "name": "bioluminescent_waves.nmrl",
+      "resolution": "832x480",
+      "lat_shape": [
+        16,
+        13,
+        60,
+        104
+      ],
+      "quality": 5,
+      "flags": 0,
+      "wire_overhead_bytes": 0,
+      "mv_ram_bytes_full": 8392,
+      "mv_ram_bytes_per_p_chunk": 699.3,
+      "mv_ram_pct_of_latent": 0.162,
+      "mv_ram_bytes_even": 4688,
+      "heldout_odd_chunks": 6,
+      "heldout_latent": {
+        "lerp": {
+          "psnr_db": 28.452,
+          "ssim": 0.7575,
+          "edge_grad_psnr_db": 28.255
+        },
+        "slerp": {
+          "psnr_db": 28.057,
+          "ssim": 0.751,
+          "edge_grad_psnr_db": 27.925
+        },
+        "mc-slerp": {
+          "psnr_db": 29.708,
+          "ssim": 0.7907,
+          "edge_grad_psnr_db": 29.606
+        }
+      },
+      "heldout_rgb": {
+        "lighttae": {
+          "lerp": {
+            "psnr_db": 20.358,
+            "ssim": 0.7785,
+            "sobel_psnr_db": 13.463,
+            "sobel_retention": 0.8826,
+            "lpips": null
+          },
+          "slerp": {
+            "psnr_db": 20.091,
+            "ssim": 0.7766,
+            "sobel_psnr_db": 13.312,
+            "sobel_retention": 0.9115,
+            "lpips": null
+          },
+          "mc-slerp": {
+            "psnr_db": 22.22,
+            "ssim": 0.8047,
+            "sobel_psnr_db": 13.677,
+            "sobel_retention": 0.817,
+            "lpips": null
+          }
+        },
+        "lightvae_pro": {
+          "lerp": {
+            "psnr_db": 20.063,
+            "ssim": 0.7584,
+            "sobel_psnr_db": 12.585,
+            "sobel_retention": 0.8891,
+            "lpips": null
+          },
+          "slerp": {
+            "psnr_db": 19.804,
+            "ssim": 0.7567,
+            "sobel_psnr_db": 12.414,
+            "sobel_retention": 0.9179,
+            "lpips": null
+          },
+          "mc-slerp": {
+            "psnr_db": 21.79,
+            "ssim": 0.7788,
+            "sobel_psnr_db": 12.884,
+            "sobel_retention": 0.8354,
+            "lpips": null
+          }
+        }
+      },
+      "full_2x_lighttae": {
+        "lerp": {
+          "frames_2x": 97,
+          "sobel_vs_1x": 0.9577,
+          "temporal_l1_mean": 4.808,
+          "temporal_l1_std": 1.145
+        },
+        "slerp": {
+          "frames_2x": 97,
+          "sobel_vs_1x": 0.9696,
+          "temporal_l1_mean": 4.872,
+          "temporal_l1_std": 1.115
+        },
+        "mc-slerp": {
+          "frames_2x": 97,
+          "sobel_vs_1x": 0.9412,
+          "temporal_l1_mean": 4.742,
+          "temporal_l1_std": 1.111
+        }
+      },
+      "c99_ms_per_mid": {
+        "lerp": 0.035,
+        "slerp": 0.248,
+        "mc-slerp": 0.324,
+        "mc-slerp-4x": 0.423
+      },
+      "wasm_ms_per_mid": {
+        "lerp": 0.081,
+        "slerp": 0.063,
+        "mc-slerp": 0.278,
+        "mc-slerp-4x": 0.34
+      }
+    },
+    {
+      "name": "cafe_conversation.nmrl",
+      "resolution": "832x480",
+      "lat_shape": [
+        16,
+        17,
+        60,
+        104
+      ],
+      "quality": 5,
+      "flags": 0,
+      "wire_overhead_bytes": 0,
+      "mv_ram_bytes_full": 10896,
+      "mv_ram_bytes_per_p_chunk": 681.0,
+      "mv_ram_pct_of_latent": 0.16,
+      "mv_ram_bytes_even": 6096,
+      "heldout_odd_chunks": 8,
+      "heldout_latent": {
+        "lerp": {
+          "psnr_db": 30.072,
+          "ssim": 0.8268,
+          "edge_grad_psnr_db": 30.79
+        },
+        "slerp": {
+          "psnr_db": 29.759,
+          "ssim": 0.8211,
+          "edge_grad_psnr_db": 30.553
+        },
+        "mc-slerp": {
+          "psnr_db": 30.072,
+          "ssim": 0.8258,
+          "edge_grad_psnr_db": 31.154
+        }
+      },
+      "heldout_rgb": {
+        "lighttae": {
+          "lerp": {
+            "psnr_db": 26.773,
+            "ssim": 0.8831,
+            "sobel_psnr_db": 18.607,
+            "sobel_retention": 0.9266,
+            "lpips": null
+          },
+          "slerp": {
+            "psnr_db": 26.593,
+            "ssim": 0.8834,
+            "sobel_psnr_db": 18.517,
+            "sobel_retention": 0.9402,
+            "lpips": null
+          },
+          "mc-slerp": {
+            "psnr_db": 26.76,
+            "ssim": 0.886,
+            "sobel_psnr_db": 18.623,
+            "sobel_retention": 0.8936,
+            "lpips": null
+          }
+        },
+        "lightvae_pro": {
+          "lerp": {
+            "psnr_db": 26.499,
+            "ssim": 0.871,
+            "sobel_psnr_db": 18.087,
+            "sobel_retention": 0.9269,
+            "lpips": null
+          },
+          "slerp": {
+            "psnr_db": 26.329,
+            "ssim": 0.8717,
+            "sobel_psnr_db": 17.986,
+            "sobel_retention": 0.9398,
+            "lpips": null
+          },
+          "mc-slerp": {
+            "psnr_db": 26.448,
+            "ssim": 0.8717,
+            "sobel_psnr_db": 18.104,
+            "sobel_retention": 0.8945,
+            "lpips": null
+          }
+        }
+      },
+      "full_2x_lighttae": {
+        "lerp": {
+          "frames_2x": 129,
+          "sobel_vs_1x": 0.9642,
+          "temporal_l1_mean": 1.984,
+          "temporal_l1_std": 0.821
+        },
+        "slerp": {
+          "frames_2x": 129,
+          "sobel_vs_1x": 0.9698,
+          "temporal_l1_mean": 2.006,
+          "temporal_l1_std": 0.802
+        },
+        "mc-slerp": {
+          "frames_2x": 129,
+          "sobel_vs_1x": 0.9513,
+          "temporal_l1_mean": 2.034,
+          "temporal_l1_std": 0.845
+        }
+      },
+      "c99_ms_per_mid": {
+        "lerp": 0.037,
+        "slerp": 0.249,
+        "mc-slerp": 0.326,
+        "mc-slerp-4x": 0.419
+      },
+      "wasm_ms_per_mid": {
+        "lerp": 0.077,
+        "slerp": 0.055,
+        "mc-slerp": 0.274,
+        "mc-slerp-4x": 0.339
+      }
+    },
+    {
+      "name": "golden_retriever_meadow.nmrl",
+      "resolution": "832x480",
+      "lat_shape": [
+        16,
+        17,
+        60,
+        104
+      ],
+      "quality": 5,
+      "flags": 0,
+      "wire_overhead_bytes": 0,
+      "mv_ram_bytes_full": 8320,
+      "mv_ram_bytes_per_p_chunk": 520.0,
+      "mv_ram_pct_of_latent": 0.123,
+      "mv_ram_bytes_even": 4472,
+      "heldout_odd_chunks": 8,
+      "heldout_latent": {
+        "lerp": {
+          "psnr_db": 30.582,
+          "ssim": 0.8415,
+          "edge_grad_psnr_db": 33.216
+        },
+        "slerp": {
+          "psnr_db": 30.186,
+          "ssim": 0.8377,
+          "edge_grad_psnr_db": 32.944
+        },
+        "mc-slerp": {
+          "psnr_db": 30.593,
+          "ssim": 0.8361,
+          "edge_grad_psnr_db": 33.232
+        }
+      },
+      "heldout_rgb": {
+        "lighttae": {
+          "lerp": {
+            "psnr_db": 24.901,
+            "ssim": 0.8555,
+            "sobel_psnr_db": 16.212,
+            "sobel_retention": 0.9241,
+            "lpips": null
+          },
+          "slerp": {
+            "psnr_db": 24.639,
+            "ssim": 0.853,
+            "sobel_psnr_db": 16.14,
+            "sobel_retention": 0.9343,
+            "lpips": null
+          },
+          "mc-slerp": {
+            "psnr_db": 25.05,
+            "ssim": 0.8447,
+            "sobel_psnr_db": 15.99,
+            "sobel_retention": 0.9142,
+            "lpips": null
+          }
+        },
+        "lightvae_pro": {
+          "lerp": {
+            "psnr_db": 24.111,
+            "ssim": 0.8191,
+            "sobel_psnr_db": 14.999,
+            "sobel_retention": 0.9436,
+            "lpips": null
+          },
+          "slerp": {
+            "psnr_db": 23.851,
+            "ssim": 0.815,
+            "sobel_psnr_db": 14.869,
+            "sobel_retention": 0.9516,
+            "lpips": null
+          },
+          "mc-slerp": {
+            "psnr_db": 24.146,
+            "ssim": 0.8016,
+            "sobel_psnr_db": 14.736,
+            "sobel_retention": 0.9398,
+            "lpips": null
+          }
+        }
+      },
+      "full_2x_lighttae": {
+        "lerp": {
+          "frames_2x": 129,
+          "sobel_vs_1x": 0.9735,
+          "temporal_l1_mean": 2.893,
+          "temporal_l1_std": 1.098
+        },
+        "slerp": {
+          "frames_2x": 129,
+          "sobel_vs_1x": 0.9787,
+          "temporal_l1_mean": 2.943,
+          "temporal_l1_std": 1.07
+        },
+        "mc-slerp": {
+          "frames_2x": 129,
+          "sobel_vs_1x": 0.97,
+          "temporal_l1_mean": 2.913,
+          "temporal_l1_std": 1.101
+        }
+      },
+      "c99_ms_per_mid": {
+        "lerp": 0.036,
+        "slerp": 0.245,
+        "mc-slerp": 0.277,
+        "mc-slerp-4x": 0.367
+      },
+      "wasm_ms_per_mid": {
+        "lerp": 0.077,
+        "slerp": 0.056,
+        "mc-slerp": 0.205,
+        "mc-slerp-4x": 0.266
+      }
+    },
+    {
+      "name": "live_steered_demo.nmrl",
+      "resolution": "832x448",
+      "lat_shape": [
+        16,
+        15,
+        56,
+        104
+      ],
+      "quality": 5,
+      "flags": 0,
+      "wire_overhead_bytes": 0,
+      "mv_ram_bytes_full": 12294,
+      "mv_ram_bytes_per_p_chunk": 878.1,
+      "mv_ram_pct_of_latent": 0.22,
+      "mv_ram_bytes_even": 4742,
+      "heldout_odd_chunks": 7,
+      "heldout_latent": {
+        "lerp": {
+          "psnr_db": 27.373,
+          "ssim": 0.7317,
+          "edge_grad_psnr_db": 30.135
+        },
+        "slerp": {
+          "psnr_db": 26.642,
+          "ssim": 0.7179,
+          "edge_grad_psnr_db": 29.791
+        },
+        "mc-slerp": {
+          "psnr_db": 26.925,
+          "ssim": 0.7233,
+          "edge_grad_psnr_db": 30.219
+        }
+      },
+      "heldout_rgb": {
+        "lighttae": {
+          "lerp": {
+            "psnr_db": 23.787,
+            "ssim": 0.8272,
+            "sobel_psnr_db": 16.71,
+            "sobel_retention": 0.8821,
+            "lpips": null
+          },
+          "slerp": {
+            "psnr_db": 23.273,
+            "ssim": 0.8223,
+            "sobel_psnr_db": 16.484,
+            "sobel_retention": 0.9108,
+            "lpips": null
+          },
+          "mc-slerp": {
+            "psnr_db": 23.666,
+            "ssim": 0.831,
+            "sobel_psnr_db": 16.517,
+            "sobel_retention": 0.8712,
+            "lpips": null
+          }
+        },
+        "lightvae_pro": {
+          "lerp": {
+            "psnr_db": 23.154,
+            "ssim": 0.7898,
+            "sobel_psnr_db": 15.495,
+            "sobel_retention": 0.9024,
+            "lpips": null
+          },
+          "slerp": {
+            "psnr_db": 22.698,
+            "ssim": 0.7939,
+            "sobel_psnr_db": 15.28,
+            "sobel_retention": 0.9282,
+            "lpips": null
+          },
+          "mc-slerp": {
+            "psnr_db": 23.029,
+            "ssim": 0.7977,
+            "sobel_psnr_db": 15.353,
+            "sobel_retention": 0.9061,
+            "lpips": null
+          }
+        }
+      },
+      "full_2x_lighttae": {
+        "lerp": {
+          "frames_2x": 113,
+          "sobel_vs_1x": 0.9796,
+          "temporal_l1_mean": 3.093,
+          "temporal_l1_std": 2.22
+        },
+        "slerp": {
+          "frames_2x": 113,
+          "sobel_vs_1x": 0.9918,
+          "temporal_l1_mean": 3.153,
+          "temporal_l1_std": 2.359
+        },
+        "mc-slerp": {
+          "frames_2x": 113,
+          "sobel_vs_1x": 0.9673,
+          "temporal_l1_mean": 3.25,
+          "temporal_l1_std": 2.552
+        }
+      },
+      "c99_ms_per_mid": {
+        "lerp": 0.033,
+        "slerp": 0.227,
+        "mc-slerp": 0.465,
+        "mc-slerp-4x": 0.566
+      },
+      "wasm_ms_per_mid": {
+        "lerp": 0.105,
+        "slerp": 0.058,
+        "mc-slerp": 0.389,
+        "mc-slerp-4x": 0.454
+      }
+    },
+    {
+      "name": "morph_alpine_waves.nmrl",
+      "resolution": "832x480",
+      "lat_shape": [
+        16,
+        27,
+        60,
+        104
+      ],
+      "quality": 5,
+      "flags": 0,
+      "wire_overhead_bytes": 0,
+      "mv_ram_bytes_full": 19168,
+      "mv_ram_bytes_per_p_chunk": 737.2,
+      "mv_ram_pct_of_latent": 0.178,
+      "mv_ram_bytes_even": 9176,
+      "heldout_odd_chunks": 13,
+      "heldout_latent": {
+        "lerp": {
+          "psnr_db": 30.362,
+          "ssim": 0.8139,
+          "edge_grad_psnr_db": 30.904
+        },
+        "slerp": {
+          "psnr_db": 30.044,
+          "ssim": 0.8105,
+          "edge_grad_psnr_db": 30.62
+        },
+        "mc-slerp": {
+          "psnr_db": 31.315,
+          "ssim": 0.8375,
+          "edge_grad_psnr_db": 32.321
+        }
+      },
+      "heldout_rgb": {
+        "lighttae": {
+          "lerp": {
+            "psnr_db": 23.387,
+            "ssim": 0.8274,
+            "sobel_psnr_db": 16.454,
+            "sobel_retention": 0.9116,
+            "lpips": null
+          },
+          "slerp": {
+            "psnr_db": 23.081,
+            "ssim": 0.823,
+            "sobel_psnr_db": 16.297,
+            "sobel_retention": 0.9336,
+            "lpips": null
+          },
+          "mc-slerp": {
+            "psnr_db": 25.068,
+            "ssim": 0.8461,
+            "sobel_psnr_db": 16.744,
+            "sobel_retention": 0.8784,
+            "lpips": null
+          }
+        },
+        "lightvae_pro": {
+          "lerp": {
+            "psnr_db": 22.977,
+            "ssim": 0.799,
+            "sobel_psnr_db": 15.517,
+            "sobel_retention": 0.9308,
+            "lpips": null
+          },
+          "slerp": {
+            "psnr_db": 22.701,
+            "ssim": 0.7954,
+            "sobel_psnr_db": 15.34,
+            "sobel_retention": 0.9514,
+            "lpips": null
+          },
+          "mc-slerp": {
+            "psnr_db": 24.49,
+            "ssim": 0.8137,
+            "sobel_psnr_db": 15.864,
+            "sobel_retention": 0.9096,
+            "lpips": null
+          }
+        }
+      },
+      "full_2x_lighttae": {
+        "lerp": {
+          "frames_2x": 209,
+          "sobel_vs_1x": 0.9684,
+          "temporal_l1_mean": 3.305,
+          "temporal_l1_std": 1.776
+        },
+        "slerp": {
+          "frames_2x": 209,
+          "sobel_vs_1x": 0.9769,
+          "temporal_l1_mean": 3.347,
+          "temporal_l1_std": 1.781
+        },
+        "mc-slerp": {
+          "frames_2x": 209,
+          "sobel_vs_1x": 0.9555,
+          "temporal_l1_mean": 3.327,
+          "temporal_l1_std": 1.783
+        }
+      },
+      "c99_ms_per_mid": {
+        "lerp": 0.047,
+        "slerp": 0.262,
+        "mc-slerp": 0.343,
+        "mc-slerp-4x": 0.439
+      },
+      "wasm_ms_per_mid": {
+        "lerp": 0.111,
+        "slerp": 0.055,
+        "mc-slerp": 0.294,
+        "mc-slerp-4x": 0.357
+      }
+    }
+  ]
+}
