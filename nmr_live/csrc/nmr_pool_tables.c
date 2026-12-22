@@ -237,7 +237,8 @@ const float s_d8[8][8] = {
 };
 
 #if !defined(NMR_DECODER_ONLY)
-RcpDiv s_rcp_div[PROB_SCALE + 1] = {{0}};
+uint32_t s_rcp_mult[PROB_SCALE + 1] = {0};
+uint8_t s_rcp_shift[PROB_SCALE + 1] = {0};
 double s_freq_bits[PROB_SCALE + 1] = {0};
 #if !defined(NMR_DISABLE_LEGACY_V12)
 double s_eob_mean[128] = {0};
@@ -358,17 +359,17 @@ static void ensure_encoder_tables(void) {
     if (__atomic_compare_exchange_n(
             &s_encoder_tables_state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
 #endif
-        s_rcp_div[0].mult = 0u;
-        s_rcp_div[0].shift = 0u;
-        s_rcp_div[1].mult = 1u;
-        s_rcp_div[1].shift = 0u;
+        s_rcp_mult[0] = 0u;
+        s_rcp_shift[0] = 0u;
+        s_rcp_mult[1] = 1u;
+        s_rcp_shift[1] = 0u;
         for (uint32_t f = 2u; f <= PROB_SCALE; ++f) {
             uint32_t l = 0u;
             while ((1u << l) < f) ++l;
             uint32_t sh = 31u + l;
             uint64_t m = ((1ULL << sh) + (uint64_t)f - 1ULL) / (uint64_t)f;
-            s_rcp_div[f].mult = (uint32_t)m;
-            s_rcp_div[f].shift = sh;
+            s_rcp_mult[f] = (uint32_t)m;
+            s_rcp_shift[f] = (uint8_t)sh;
         }
         s_freq_bits[0] = (double)PROB_BITS;
         for (uint32_t f = 1; f <= PROB_SCALE; ++f) {
