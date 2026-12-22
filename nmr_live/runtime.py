@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -11,13 +11,20 @@ import cv2
 import numpy as np
 
 from nmr_live.codec import (
+    ChunkMotionField,
     NmrlHeader,
     audit_nmrl,
     iter_nmrl_chunks,
+    iter_nmrl_chunks_with_motion,
     pack_nmrl,
     unpack_nmrl,
     unpack_nmrl_header,
+    unpack_nmrl_with_motion,
 )
+from nmr_live.rans import mc_slerp_f32_c
+
+_ORIG_ITER_NMRL_CHUNKS = iter_nmrl_chunks
+_ORIG_UNPACK_NMRL = unpack_nmrl
 from nmr_live.batch_gen import generate_latents_local_mlx, generate_video_replicate
 from nmr_live.lightvae_mlx import LightVaeTorchCodec
 from nmr_live.decoders_mlx import (
@@ -56,27 +63,98 @@ def slerp_latent_pair(
     return np.where(valid, slerped, lin).astype(np.float32)
 
 
-def interpolate_latents_2x(latents: np.ndarray, *, mode: str = "slerp") -> np.ndarray:
-    """Insert 2x mid-latents between consecutive chunks (`0` wire bytes).
+def mc_slerp_latent_pair(
+    a: np.ndarray,
+    b: np.ndarray,
+    alpha: float,
+    motion: ChunkMotionField | None = None,
+    *,
+    obmc: bool = True,
+) -> np.ndarray:
+    """Bidirectional MV-warped spherical interpolation with occlusion & intra SLERP fallback."""
+    return mc_slerp_f32_c(a, b, float(alpha), motion, obmc=obmc)
 
-    Defaults to hyperspherical ``slerp`` along channels to avoid dimming/ghosting;
-    pass ``mode="linear"`` for exact Euclidean midpoint averaging.
+
+def _normalize_interp_mode(mode: str) -> str:
+    key = mode.strip().lower().replace("_", "-")
+    if key in ("lerp", "linear"):
+        return "lerp"
+    if key == "slerp":
+        return "slerp"
+    if key in ("mc-slerp", "mcslerp"):
+        return "mc-slerp"
+    raise ValueError(f"Unsupported interpolation mode: {mode!r}")
+
+
+def interpolate_latents(
+    latents: np.ndarray,
+    *,
+    factor: int = 2,
+    mode: str = "mc-slerp",
+    motions: Sequence[ChunkMotionField | None] | None = None,
+    obmc: bool = True,
+) -> np.ndarray:
+    """Temporally interpolate latent chunks by ``factor`` (e.g. ``2`` or ``4``) at 0 wire bytes.
+
+    Supports ``mode="lerp"`` (alias ``"linear"``), ``mode="slerp"``, and ``mode="mc-slerp"``.
+    When ``mode="mc-slerp"`` is used without per-chunk ``motions`` (or on intra / cut chunks
+    where ``motions[i] is None``), it automatically falls back to unwarped ``slerp``.
     """
+    fac = int(factor)
+    if fac < 1:
+        raise ValueError(f"Interpolation factor must be >= 1, got {factor}")
+    norm_mode = _normalize_interp_mode(mode)
     arr = np.asarray(latents, dtype=np.float32)
     if arr.ndim == 4:
         arr = arr[None]
+    if arr.ndim != 5:
+        raise ValueError(f"Expected [1, C, T, H, W] or [C, T, H, W] latents, got {arr.shape}")
     n, c, t, h, w = arr.shape
-    if t <= 1:
+    if t <= 1 or fac == 1:
         return arr.copy()
-    out = np.empty((n, c, 2 * t - 1, h, w), dtype=np.float32)
-    out[:, :, 0::2] = arr
-    if mode == "linear":
-        out[:, :, 1::2] = 0.5 * (arr[:, :, :-1] + arr[:, :, 1:])
-    elif mode == "slerp":
-        out[:, :, 1::2] = slerp_latent_pair(arr[:, :, :-1], arr[:, :, 1:], 0.5, channel_axis=1)
-    else:
-        raise ValueError(f"Unsupported interpolation mode: {mode!r}")
+    if motions is not None and len(motions) != t:
+        raise ValueError(f"Expected {t} motion entries matching T={t}, got {len(motions)}")
+
+    out_t = (t - 1) * fac + 1
+    out = np.empty((n, c, out_t, h, w), dtype=np.float32)
+    out[:, :, 0::fac] = arr
+
+    if norm_mode == "lerp":
+        for k in range(1, fac):
+            alpha = float(k) / float(fac)
+            out[:, :, k::fac] = (1.0 - alpha) * arr[:, :, :-1] + alpha * arr[:, :, 1:]
+        return out
+
+    if norm_mode == "slerp" or motions is None or not any(m is not None for m in motions):
+        for k in range(1, fac):
+            alpha = float(k) / float(fac)
+            out[:, :, k::fac] = slerp_latent_pair(arr[:, :, :-1], arr[:, :, 1:], alpha, channel_axis=1)
+        return out
+
+    for i in range(1, t):
+        mv = motions[i]
+        a_i = arr[:, :, i - 1]
+        b_i = arr[:, :, i]
+        for k in range(1, fac):
+            alpha = float(k) / float(fac)
+            out[:, :, (i - 1) * fac + k] = mc_slerp_latent_pair(a_i, b_i, alpha, mv, obmc=obmc)
     return out
+
+
+def interpolate_latents_2x(
+    latents: np.ndarray,
+    *,
+    mode: str = "slerp",
+    motions: Sequence[ChunkMotionField | None] | None = None,
+    obmc: bool = True,
+) -> np.ndarray:
+    """Insert 2x mid-latents between consecutive chunks (`0` wire bytes).
+
+    Defaults to hyperspherical ``slerp`` when called without motion metadata; pass
+    ``mode="mc-slerp"`` with decoded ``motions`` for motion-compensated spherical
+    interpolation, or ``mode="lerp"`` / ``"linear"`` for Euclidean midpoint averaging.
+    """
+    return interpolate_latents(latents, factor=2, mode=mode, motions=motions, obmc=obmc)
 
 
 def apply_latent_grade(
@@ -105,52 +183,82 @@ def iter_transformed_latent_chunks(
     data: bytes | np.ndarray,
     *,
     slowmo_2x: bool = False,
+    slowmo_factor: int | None = None,
+    interp_mode: str = "mc-slerp",
     contrast: float = 1.0,
     warmth: float = 0.0,
 ) -> Iterator[tuple[int, np.ndarray]]:
-    """Yield `(chunk_idx, z_chunk)` with streaming pairwise SLERP for ungraded 2x slowmo.
+    """Yield `(chunk_idx, z_chunk)` with streaming pairwise interpolation for ungraded slow-mo.
 
     Accepts either raw NMR1/NMR2 ``bytes`` or a 4D ``[C, T, H, W]`` / 5D ``[1, C, T, H, W]``
-    latent array. When grading is inactive (`abs(contrast - 1.0) < 1e-4` and
-    `abs(warmth) < 1e-4`), chunks stream directly from :func:`iter_nmrl_chunks` or
-    slice-by-slice from the input array (keeping float16 arrays uncast until each chunk is
-    needed) with zero upfront full-clip unpacking or SLERP: chunk 0 emits immediately and
-    each subsequent chunk emits its SLERP midpoint followed by the chunk itself. Active
-    grading falls back to full-clip :func:`apply_latent_grade` to preserve clip-wide
-    channel statistics.
+    latent array. Supports ``slowmo_factor`` (e.g. ``1``, ``2``, ``4``; defaults to ``2`` when
+    ``slowmo_2x=True``) and ``interp_mode`` in ``("mc-slerp", "slerp", "lerp")``.
+    When grading is inactive (`abs(contrast - 1.0) < 1e-4` and `abs(warmth) < 1e-4`), chunks
+    stream directly with zero upfront full-clip unpacking: chunk 0 emits immediately and each
+    subsequent chunk emits its interpolated midpoints (using decoded P-chunk MVs when
+    ``interp_mode="mc-slerp"``, automatically falling back to SLERP on intra/array chunks)
+    followed by the chunk itself.
     """
+    factor = int(slowmo_factor) if slowmo_factor is not None else (2 if slowmo_2x else 1)
+    if factor < 1:
+        raise ValueError(f"slowmo_factor must be >= 1, got {factor}")
+    norm_mode = _normalize_interp_mode(interp_mode)
     is_raw_bytes = isinstance(data, (bytes, bytearray, memoryview))
+
     if abs(contrast - 1.0) < 1e-4 and abs(warmth) < 1e-4:
-        if is_raw_bytes:
-            raw_iter: Iterator[tuple[int, np.ndarray]] = iter_nmrl_chunks(data)
+        use_motion_stream = (
+            is_raw_bytes
+            and factor > 1
+            and norm_mode == "mc-slerp"
+            and iter_nmrl_chunks is _ORIG_ITER_NMRL_CHUNKS
+        )
+        if use_motion_stream:
+            raw_mv_iter: Iterator[tuple[int, np.ndarray, ChunkMotionField | None]] = iter_nmrl_chunks_with_motion(
+                bytes(data)
+            )
+        elif is_raw_bytes:
+            raw_mv_iter = ((t, z_c, None) for t, z_c in iter_nmrl_chunks(data))
         else:
             arr = np.asarray(data)
             if arr.ndim == 4:
                 arr = arr[None]
             if arr.ndim != 5 or arr.shape[0] != 1:
                 raise ValueError(f"Expected [1, C, T, H, W] or [C, T, H, W] latents, got {arr.shape}")
-            raw_iter = ((t, np.asarray(arr[:, :, t], dtype=np.float32)) for t in range(arr.shape[2]))
+            raw_mv_iter = ((t, np.asarray(arr[:, :, t], dtype=np.float32), None) for t in range(arr.shape[2]))
 
-        if not slowmo_2x:
-            yield from raw_iter
+        if factor == 1:
+            for t, cur, _ in raw_mv_iter:
+                yield t, cur
             return
+
         prev: np.ndarray | None = None
         out_idx = 0
-        for _, cur in raw_iter:
+        for _, cur, motion in raw_mv_iter:
             if prev is None:
                 yield out_idx, cur
                 out_idx += 1
             else:
-                mid = slerp_latent_pair(prev, cur, 0.5, channel_axis=1)
-                yield out_idx, mid
-                out_idx += 1
+                for k in range(1, factor):
+                    alpha = float(k) / float(factor)
+                    if norm_mode == "lerp":
+                        mid = ((1.0 - alpha) * prev + alpha * cur).astype(np.float32)
+                    elif norm_mode == "mc-slerp" and motion is not None:
+                        mid = mc_slerp_latent_pair(prev, cur, alpha, motion)
+                    else:
+                        mid = slerp_latent_pair(prev, cur, alpha, channel_axis=1)
+                    yield out_idx, mid
+                    out_idx += 1
                 yield out_idx, cur
                 out_idx += 1
             prev = cur
         return
 
+    motions: list[ChunkMotionField | None] | None = None
     if is_raw_bytes:
-        latents, _, _ = unpack_nmrl(data)
+        if factor > 1 and norm_mode == "mc-slerp" and unpack_nmrl is _ORIG_UNPACK_NMRL:
+            latents, _, _, motions = unpack_nmrl_with_motion(bytes(data))
+        else:
+            latents, _, _ = unpack_nmrl(data)
     else:
         latents = np.asarray(data, dtype=np.float32)
         if latents.ndim == 4:
@@ -159,8 +267,8 @@ def iter_transformed_latent_chunks(
             raise ValueError(f"Expected [1, C, T, H, W] or [C, T, H, W] latents, got {latents.shape}")
     if latents.shape[2] == 0:
         return
-    if slowmo_2x:
-        latents = interpolate_latents_2x(latents)
+    if factor > 1:
+        latents = interpolate_latents(latents, factor=factor, mode=norm_mode, motions=motions)
     latents = apply_latent_grade(latents, contrast=contrast, warmth=warmth)
     for t in range(latents.shape[2]):
         yield t, latents[:, :, t]
@@ -389,6 +497,8 @@ def decode_nmrl(
     *,
     out_mp4: Path | None = None,
     slowmo_2x: bool = False,
+    slowmo_factor: int | None = None,
+    interp_mode: str = "mc-slerp",
     contrast: float = 1.0,
     warmth: float = 0.0,
     streaming: bool = True,
@@ -398,6 +508,8 @@ def decode_nmrl(
     enhancer: Any | None = None,
 ) -> tuple[np.ndarray, NmrlHeader, dict[str, Any]]:
     """Decode ``.nmrl`` through native Apple Silicon MLX latent decoder (plus optional 2x HD enhance)."""
+    factor = int(slowmo_factor) if slowmo_factor is not None else (2 if slowmo_2x else 1)
+    norm_mode = _normalize_interp_mode(interp_mode)
     data = Path(nmrl_path).read_bytes()
     dec = decoder or create_mlx_decoder(decoder_name, dtype="float16")
     dec.reset_state()
@@ -411,7 +523,9 @@ def decode_nmrl(
         ttff_ms = None
         for _, z_chunk in iter_transformed_latent_chunks(
             data,
-            slowmo_2x=slowmo_2x,
+            slowmo_2x=(factor == 2),
+            slowmo_factor=factor,
+            interp_mode=norm_mode,
             contrast=contrast,
             warmth=warmth,
         ):
@@ -429,9 +543,13 @@ def decode_nmrl(
         )
         elapsed_s = time.perf_counter() - t0
     else:
-        latents, hdr, _ = unpack_nmrl(data)
-        if slowmo_2x:
-            latents = interpolate_latents_2x(latents)
+        motions: list[ChunkMotionField | None] | None = None
+        if factor > 1 and norm_mode == "mc-slerp" and unpack_nmrl is _ORIG_UNPACK_NMRL:
+            latents, hdr, _, motions = unpack_nmrl_with_motion(data)
+        else:
+            latents, hdr, _ = unpack_nmrl(data)
+        if factor > 1:
+            latents = interpolate_latents(latents, factor=factor, mode=norm_mode, motions=motions)
         latents = apply_latent_grade(latents, contrast=contrast, warmth=warmth)
         rgb = dec.decode_video(latents, as_uint8=True)
         if enh is not None and rgb.shape[0] > 0:
@@ -440,7 +558,7 @@ def decode_nmrl(
         ttff_ms = (elapsed_s / max(1, hdr.n_chunks)) * 1000.0
 
     # Trim any extra padded frames when uninterpolated
-    if not slowmo_2x and rgb.shape[0] > hdr.n_rgb_frames:
+    if factor == 1 and rgb.shape[0] > hdr.n_rgb_frames:
         rgb = rgb[: hdr.n_rgb_frames]
 
     if out_mp4 is not None:
@@ -465,6 +583,8 @@ def iter_decoded_rgb_chunks(
     decoder: Any | None = None,
     decoder_name: str = DEFAULT_DECODER,
     slowmo_2x: bool = False,
+    slowmo_factor: int | None = None,
+    interp_mode: str = "mc-slerp",
     contrast: float = 1.0,
     warmth: float = 0.0,
     enhance: str = DEFAULT_ENHANCER,
@@ -478,6 +598,8 @@ def iter_decoded_rgb_chunks(
     for t, z_chunk in iter_transformed_latent_chunks(
         nmrl_bytes,
         slowmo_2x=slowmo_2x,
+        slowmo_factor=slowmo_factor,
+        interp_mode=interp_mode,
         contrast=contrast,
         warmth=warmth,
     ):

@@ -2,8 +2,11 @@
 // Runs in Node on any OS / CI runner without requiring WebGPU hardware.
 
 import assert from 'node:assert/strict';
+import {readFileSync, existsSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
 import {PROFILES, detectDefaultProfileName, resolveProfile} from './src/profiles.js';
 import {PlaybackFSM} from './src/playback_fsm.js';
+import {LatentStore} from './src/latent_store.js';
 import {BackendSupervisor} from './src/backends/supervisor.js';
 import {createExecutionPolicy} from './src/lighttae_webgpu.js';
 import {lintAllWgsl, lintWgslShader} from './lint_wgsl.mjs';
@@ -168,4 +171,122 @@ assert.equal(phonePolicy.outputBufferBytes(100), 100 * 4);
   assert.ok(bad3.some(e => e.includes('immutable')), 'Must catch let array[r]');
 }
 
-console.log('All runtime architecture tests passed (profiles, PlaybackFSM, BackendSupervisor, ExecutionPolicy, WGSL lint).');
+// 6. PlaybackFSM 4x slow-mo total frames + LatentStore MV byte accounting & Phone 16 MiB LRU eviction
+{
+  const fsm4 = new PlaybackFSM('desktop');
+  const clip4 = {name: 'alpine.nmrl', width: 64, height: 64, fps: 16, chunks: 5, frames: 17, bytes: 1000, audit: {header: 30}};
+  fsm4.streamId = 1;
+  fsm4.startPlayback(clip4, {start: 0, available: 17, expected: 17, slow: 4, playing: false});
+  assert.equal(fsm4.total, (17 - 1) * 4 + 1, '4x slow-mo must compute 4*(frames-1)+1 total frames');
+
+  // Direct LRU byte accounting including Int8Array MV metadata under Phone 16 MiB budget
+  const messages = [];
+  const store = new LatentStore({
+    getWasm: async () => null,
+    postMessage: msg => messages.push(msg),
+    profile: 'phone',
+  });
+  assert.equal(store.maxLatentBytes, PROFILES.phone.latentCacheBytes);
+  const MiB = 1024 * 1024;
+  const makeEntry = (key, latentBytes, motionBytes) => ({
+    key,
+    width: 64,
+    height: 64,
+    lat_w: 8,
+    lat_h: 8,
+    quality: 3,
+    fps: 16,
+    chunks: 2,
+    frames: 5,
+    bytes: 1000,
+    latents: [new Float32Array(16 * 64), new Float32Array(16 * 64)],
+    motions: [null, {packed: new Int8Array(motionBytes), byteLength: motionBytes}],
+    latentBytes,
+    motionBytes,
+    cacheBytes: latentBytes + motionBytes,
+  });
+
+  // Two 7 MiB latent + 512 KiB MV clips fit in 16 MiB (15 MiB total)
+  const c1 = makeEntry('clip1', 7 * MiB, 512 * 1024);
+  const c2 = makeEntry('clip2', 7 * MiB, 512 * 1024);
+  store.storeInCache(c1);
+  assert.equal(store.cachedBytes, c1.latentBytes + c1.motionBytes);
+  store.storeInCache(c2);
+  assert.equal(store.cachedBytes, c1.cacheBytes + c2.cacheBytes);
+  assert.equal(store.clipCache.size, 2);
+
+  // Third clip (1 MiB latent + 512 KiB MV = 1.5 MiB) overflows 16 MiB because of MV bytes!
+  // Without MV accounting, 7+7+1 = 15 MiB would falsely appear to fit; with MV accounting,
+  // 7.5 + 7.5 + 1.5 = 16.5 MiB > 16 MiB, so LRU must evict clip1!
+  const c3 = makeEntry('clip3', 1 * MiB, 512 * 1024);
+  store.storeInCache(c3);
+  assert.equal(store.clipCache.has('clip1'), false, 'Phone LRU must evict oldest entry when latent+MV exceeds 16 MiB');
+  assert.equal(store.clipCache.has('clip2'), true);
+  assert.equal(store.clipCache.has('clip3'), true);
+  assert.equal(store.cachedBytes, c2.cacheBytes + c3.cacheBytes);
+  assert.ok(store.cachedBytes <= PROFILES.phone.latentCacheBytes);
+
+  // Switching from Desktop (192 MiB) down to Phone (16 MiB) evicts excess entries accounting for MV bytes
+  store.setProfile('desktop');
+  const big1 = makeEntry('big1', 12 * MiB, 1 * MiB);
+  const big2 = makeEntry('big2', 12 * MiB, 1 * MiB);
+  store.storeInCache(big1);
+  store.storeInCache(big2);
+  store.activeBaseKey = 'big2';
+  store.setProfile('phone');
+  assert.ok(store.cachedBytes <= PROFILES.phone.latentCacheBytes, 'Profile shrink to Phone must enforce 16 MiB including MV bytes');
+  assert.equal(store.clipCache.has('big2'), true, 'Active clip must be protected during eviction');
+  assert.equal(store.clipCache.has('big1'), false);
+
+  // End-to-end LatentStore unpack + MC-SLERP 2x/4x + MV byte accounting with real WASM if built
+  const wasmPath = fileURLToPath(new URL('./build/nmr_wasm.js', import.meta.url));
+  const demoPath = fileURLToPath(new URL('../assets/demos/alpine_lake.nmrl', import.meta.url));
+  if (existsSync(wasmPath) && existsSync(demoPath)) {
+    const {default: initWasm} = await import(wasmPath);
+    const wasm = await initWasm();
+    const demoBytes = readFileSync(demoPath);
+    const msgs = [];
+    const realStore = new LatentStore({
+      getWasm: async () => wasm,
+      postMessage: m => msgs.push(m),
+      profile: 'phone',
+    });
+    const fakeFile = {
+      size: demoBytes.byteLength,
+      stream: () => new ReadableStream({
+        start(ctrl) {
+          ctrl.enqueue(new Uint8Array(demoBytes.buffer, demoBytes.byteOffset, demoBytes.byteLength));
+          ctrl.close();
+        },
+      }),
+    };
+    await realStore.handleLoad({
+      reqId: 1,
+      streamId: 1,
+      key: 'alpine_lake.nmrl',
+      file: fakeFile,
+      bytes: demoBytes.byteLength,
+      slow: false,
+      contrast: 1,
+      warmth: 0,
+    });
+    const entry = realStore.clipCache.get('alpine_lake.nmrl');
+    assert.ok(entry, 'Demo clip must be cached in LatentStore');
+    assert.ok(entry.motionBytes > 0 && entry.motionBytes < 64 * 1024, 'Compact Int8Array MV metadata must be ~1-2 KB/chunk');
+    assert.equal(entry.cacheBytes, entry.latentBytes + entry.motionBytes);
+    assert.equal(realStore.cachedBytes, entry.cacheBytes);
+    assert.equal(entry.motions.length, entry.chunks);
+    assert.equal(entry.motions[0], null, 'Chunk 0 (intra) must have null MV metadata');
+    assert.ok(entry.motions[1] && entry.motions[1].packed instanceof Int8Array);
+
+    await realStore.handlePrepare({reqId: 2, streamId: 2, slow: true, slowFactor: 2, contrast: 1, warmth: 0});
+    const prep2 = msgs.find(m => m.type === 'prepared' && m.reqId === 2);
+    assert.equal(prep2.totalChunks, entry.chunks * 2 - 1);
+
+    await realStore.handlePrepare({reqId: 3, streamId: 3, slow: true, slowFactor: 4, contrast: 1, warmth: 0});
+    const prep4 = msgs.find(m => m.type === 'prepared' && m.reqId === 3);
+    assert.equal(prep4.totalChunks, (entry.chunks - 1) * 4 + 1);
+  }
+}
+
+console.log('All runtime architecture tests passed (profiles, PlaybackFSM, LatentStore MV/LRU, BackendSupervisor, ExecutionPolicy, WGSL lint).');

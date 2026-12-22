@@ -21,7 +21,7 @@ let screen = null;
 const worker = new Worker(new URL('./decoder.js', import.meta.url), {type:'module'});
 const demos = new Map();
 let request = 0;
-let slow = false, hd = false;
+let slow = 1, hd = false;
 let lastDraw = 0, fpsSince = 0, displayed = 0;
 let rafId = null;
 let pendingRequest = null;
@@ -177,7 +177,7 @@ window.addEventListener('pagehide', () => {
 });
 
 function updateProgress() {
-  const chunks = fsm.totalChunks || (slow ? 2*fsm.active.chunks-1 : fsm.active.chunks);
+  const chunks = fsm.totalChunks || ((fsm.active.chunks - 1) * slow + 1);
   const message = fsm.decoded >= fsm.availableChunks
     ? 'Receiving stream'
     : 'Synthesizing · chunk '+(fsm.decoded+1)+' / '+chunks;
@@ -292,8 +292,8 @@ function render(start = now()) {
   const contrast = +$('#contrast').value, warmth = +$('#warmth').value;
   pressed('#look', contrast !== 1 || warmth !== 0);
   pendingRequest = {kind:'prepare', token, streamId:nextStreamId, start};
-  status(slow ? 'Interpolating 2× slow-mo' : contrast !== 1 || warmth !== 0 ? 'Applying latent grade' : 'Preparing decoder');
-  worker.postMessage({type:'prepare', reqId:token, streamId:nextStreamId, slow, contrast, warmth});
+  status(slow > 1 ? `Interpolating ${slow}× MC-SLERP` : contrast !== 1 || warmth !== 0 ? 'Applying latent grade' : 'Preparing decoder');
+  worker.postMessage({type:'prepare', reqId:token, streamId:nextStreamId, slow: slow > 1, slowFactor: slow, contrast, warmth});
 }
 
 function audit(clip) {
@@ -411,7 +411,8 @@ function select(info, start = now()) {
     url: info.file ? null : demoUrl(info.name),
     file: info.file || null,
     bytes: info.file?.size ?? info.bytes,
-    slow,
+    slow: slow > 1,
+    slowFactor: slow,
     contrast,
     warmth,
   });
@@ -463,7 +464,8 @@ $('#blend').onclick = () => {
     a: {key:aInfo.name, url:aInfo.file ? null : demoUrl(aInfo.name), file:aInfo.file || null, bytes:aInfo.file?.size ?? aInfo.bytes},
     b: {key:bInfo.name, url:bInfo.file ? null : demoUrl(bInfo.name), file:bInfo.file || null, bytes:bInfo.file?.size ?? bInfo.bytes},
     transitionChunks: k,
-    slow,
+    slow: slow > 1,
+    slowFactor: slow,
     contrast,
     warmth,
   });
@@ -479,7 +481,14 @@ $('#restart').onclick = () => { seek(0); setPlaying(true); };
 $('#seek').oninput = e => seek(+e.target.value);
 $('#full').onclick = () => document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen();
 $('#full').hidden = !document.fullscreenEnabled;
-$('#slow').onclick = () => { slow = !slow; pressed('#slow',slow); render(); };
+$('#slow').onclick = () => {
+  slow = slow === 1 ? 2 : (slow === 2 ? 4 : 1);
+  pressed('#slow', slow > 1);
+  const slowBtn = $('#slow');
+  const slowIcon = slowBtn.querySelector('i');
+  slowBtn.replaceChildren(slowIcon, document.createTextNode(slow === 1 ? '2× Slow-Mo' : `${slow}× MC-SLERP`));
+  render();
+};
 function updateResolution() {
   if (fsm.active) text('#resolution', fsm.active.width*(hd?2:1)+' × '+fsm.active.height*(hd?2:1));
 }

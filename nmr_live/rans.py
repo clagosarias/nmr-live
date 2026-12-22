@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+from dataclasses import dataclass
 import gzip
 import hashlib
 import os
@@ -591,6 +592,47 @@ def _load_rans_lib() -> ctypes.CDLL:
     lib.nmr_decoder_get_klt_inv_w.restype = ctypes.c_void_p
     lib.nmr_decoder_get_z_hat_prev.argtypes = [ctypes.c_void_p]
     lib.nmr_decoder_get_z_hat_prev.restype = ctypes.c_void_p
+    lib.nmr_decoder_get_mv_info.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.nmr_decoder_get_mv_info.restype = ctypes.c_int32
+    lib.nmr_decoder_get_last_has_mv.argtypes = [ctypes.c_void_p]
+    lib.nmr_decoder_get_last_has_mv.restype = ctypes.c_int32
+    lib.nmr_decoder_get_last_n_sub.argtypes = [ctypes.c_void_p]
+    lib.nmr_decoder_get_last_n_sub.restype = ctypes.c_int32
+    lib.nmr_decoder_get_subpel_scale.argtypes = [ctypes.c_void_p]
+    lib.nmr_decoder_get_subpel_scale.restype = ctypes.c_int32
+    lib.nmr_decoder_get_obmc.argtypes = [ctypes.c_void_p]
+    lib.nmr_decoder_get_obmc.restype = ctypes.c_int32
+    lib.nmr_decoder_get_mvs_8.argtypes = [ctypes.c_void_p]
+    lib.nmr_decoder_get_mvs_8.restype = ctypes.c_void_p
+    lib.nmr_decoder_get_split_flags.argtypes = [ctypes.c_void_p]
+    lib.nmr_decoder_get_split_flags.restype = ctypes.c_void_p
+    lib.nmr_decoder_get_sub_deltas.argtypes = [ctypes.c_void_p]
+    lib.nmr_decoder_get_sub_deltas.restype = ctypes.c_void_p
+    lib.nmr_slerp_f32.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_float,
+        ctypes.c_void_p,
+    ]
+    lib.nmr_slerp_f32.restype = ctypes.c_int32
+    lib.nmr_mc_slerp_f32.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_float,
+        ctypes.c_void_p,
+    ]
+    lib.nmr_mc_slerp_f32.restype = ctypes.c_int32
     return lib
 
 
@@ -1296,6 +1338,149 @@ class _NmrHeaderInfoC(ctypes.Structure):
     ]
 
 
+class _NmrMvInfoC(ctypes.Structure):
+    _fields_ = [
+        ("has_mv", ctypes.c_int32),
+        ("bh", ctypes.c_int32),
+        ("bw", ctypes.c_int32),
+        ("n_sub", ctypes.c_int32),
+        ("subpel_scale", ctypes.c_int32),
+        ("obmc", ctypes.c_int32),
+    ]
+
+
+@dataclass(frozen=True)
+class ChunkMotionField:
+    """Compact decoded per-chunk 8x8/4x4 motion metadata (~0.5-2 KB/chunk as int8)."""
+
+    mvs_8: np.ndarray
+    split_flags: np.ndarray
+    sub_deltas: np.ndarray
+    subpel_scale: int = 4
+    obmc: bool = True
+
+    @property
+    def nbytes(self) -> int:
+        return int(self.mvs_8.nbytes + self.split_flags.nbytes + self.sub_deltas.nbytes)
+
+
+def _copy_i8_ptr(ptr: int | None, shape: tuple[int, ...]) -> np.ndarray:
+    n_elems = int(np.prod(shape))
+    if n_elems == 0:
+        return np.zeros(shape, dtype=np.int8)
+    if not ptr:
+        raise RuntimeError("Unexpected NULL int8 pointer from nmr_decoder_t accessor")
+    out = np.empty(shape, dtype=np.int8)
+    ctypes.memmove(out.ctypes.data, ptr, out.nbytes)
+    return out
+
+
+def slerp_f32_c(a: np.ndarray, b: np.ndarray, alpha: float) -> np.ndarray:
+    """Run C99 spherical linear interpolation on `[C, H, W]` or `[1, C, H, W]` float32 tensors."""
+    a_f = np.ascontiguousarray(a, dtype=np.float32)
+    b_f = np.ascontiguousarray(b, dtype=np.float32)
+    if a_f.shape != b_f.shape:
+        raise ValueError(f"Shape mismatch for slerp_f32_c: {a_f.shape} vs {b_f.shape}")
+    squeezed = False
+    if a_f.ndim == 4:
+        if a_f.shape[0] != 1:
+            raise ValueError(f"Expected batch=1 for 4D input, got {a_f.shape}")
+        a_3 = a_f[0]
+        b_3 = b_f[0]
+        squeezed = True
+    elif a_f.ndim == 3:
+        a_3 = a_f
+        b_3 = b_f
+    else:
+        raise ValueError(f"Expected [C, H, W] or [1, C, H, W] input, got {a_f.shape}")
+    c, h, w = int(a_3.shape[0]), int(a_3.shape[1]), int(a_3.shape[2])
+    out_3 = np.empty((c, h, w), dtype=np.float32)
+    rc = int(_LIB.nmr_slerp_f32(a_3.ctypes.data, b_3.ctypes.data, c, h * w, ctypes.c_float(float(alpha)), out_3.ctypes.data))
+    if rc != 0:
+        raise RuntimeError(f"nmr_slerp_f32 failed for shape={(c, h, w)}, alpha={alpha}")
+    return out_3[None] if squeezed else out_3
+
+
+def mc_slerp_f32_c(
+    a: np.ndarray,
+    b: np.ndarray,
+    alpha: float,
+    motion: ChunkMotionField | None = None,
+    *,
+    obmc: bool = True,
+) -> np.ndarray:
+    """Run C99 bidirectional MV-warped SLERP with occlusion fallback on `[C, H, W]` or `[1, C, H, W]`."""
+    a_f = np.ascontiguousarray(a, dtype=np.float32)
+    b_f = np.ascontiguousarray(b, dtype=np.float32)
+    if a_f.shape != b_f.shape:
+        raise ValueError(f"Shape mismatch for mc_slerp_f32_c: {a_f.shape} vs {b_f.shape}")
+    squeezed = False
+    if a_f.ndim == 4:
+        if a_f.shape[0] != 1:
+            raise ValueError(f"Expected batch=1 for 4D input, got {a_f.shape}")
+        a_3 = a_f[0]
+        b_3 = b_f[0]
+        squeezed = True
+    elif a_f.ndim == 3:
+        a_3 = a_f
+        b_3 = b_f
+    else:
+        raise ValueError(f"Expected [C, H, W] or [1, C, H, W] input, got {a_f.shape}")
+
+    c, h, w = int(a_3.shape[0]), int(a_3.shape[1]), int(a_3.shape[2])
+    out_3 = np.empty((c, h, w), dtype=np.float32)
+    if motion is None:
+        rc = int(
+            _LIB.nmr_mc_slerp_f32(
+                a_3.ctypes.data,
+                b_3.ctypes.data,
+                c,
+                h,
+                w,
+                0,
+                0,
+                0,
+                0,
+                4,
+                1 if obmc else 0,
+                ctypes.c_float(float(alpha)),
+                out_3.ctypes.data,
+            )
+        )
+    else:
+        gh8, gw8 = (h + 7) // 8, (w + 7) // 8
+        mvs_8_c = np.ascontiguousarray(motion.mvs_8, dtype=np.int8)
+        split_c = np.ascontiguousarray(motion.split_flags, dtype=np.int8)
+        sub_c = np.ascontiguousarray(motion.sub_deltas, dtype=np.int8)
+        if mvs_8_c.shape != (gh8, gw8, 2):
+            raise ValueError(f"Expected mvs_8 shape {(gh8, gw8, 2)}, got {mvs_8_c.shape}")
+        if split_c.shape != (gh8, gw8):
+            raise ValueError(f"Expected split_flags shape {(gh8, gw8)}, got {split_c.shape}")
+        if sub_c.ndim != 2 or sub_c.shape[1] != 2:
+            raise ValueError(f"Expected sub_deltas shape (n_sub, 2), got {sub_c.shape}")
+        n_sub = int(sub_c.shape[0])
+        rc = int(
+            _LIB.nmr_mc_slerp_f32(
+                a_3.ctypes.data,
+                b_3.ctypes.data,
+                c,
+                h,
+                w,
+                mvs_8_c.ctypes.data,
+                split_c.ctypes.data,
+                sub_c.ctypes.data if n_sub > 0 else 0,
+                n_sub,
+                int(motion.subpel_scale),
+                1 if obmc else 0,
+                ctypes.c_float(float(alpha)),
+                out_3.ctypes.data,
+            )
+        )
+    if rc != 0:
+        raise ValueError(f"nmr_mc_slerp_f32 failed for shape={(c, h, w)}, alpha={alpha}")
+    return out_3[None] if squeezed else out_3
+
+
 def _copy_f32_ptr(ptr: int | None, shape: tuple[int, ...]) -> np.ndarray:
     if not ptr:
         raise RuntimeError("Unexpected NULL pointer from nmr_decoder_t accessor")
@@ -1475,4 +1660,29 @@ class NmrV2Decoder:
         if not ptr:
             return None
         return _copy_f32_ptr(ptr, (self.channels, self.lat_h, self.lat_w))
+
+    def last_motion_field(self) -> ChunkMotionField | None:
+        """Return compact decoded MV metadata for the last chunk, or ``None`` for intra chunks."""
+        handle = self._require_open()
+        mv_info = _NmrMvInfoC()
+        rc = int(_LIB.nmr_decoder_get_mv_info(handle, ctypes.byref(mv_info)))
+        if rc != 0:
+            raise RuntimeError("nmr_decoder_get_mv_info failed")
+        if mv_info.has_mv == 0:
+            return None
+        bh, bw, n_sub = int(mv_info.bh), int(mv_info.bw), int(mv_info.n_sub)
+        mvs_8 = _copy_i8_ptr(_LIB.nmr_decoder_get_mvs_8(handle), (bh, bw, 2))
+        split_flags = _copy_i8_ptr(_LIB.nmr_decoder_get_split_flags(handle), (bh, bw))
+        sub_deltas = (
+            _copy_i8_ptr(_LIB.nmr_decoder_get_sub_deltas(handle), (n_sub, 2))
+            if n_sub > 0
+            else np.zeros((0, 2), dtype=np.int8)
+        )
+        return ChunkMotionField(
+            mvs_8=mvs_8,
+            split_flags=split_flags,
+            sub_deltas=sub_deltas,
+            subpel_scale=int(mv_info.subpel_scale),
+            obmc=bool(mv_info.obmc),
+        )
 

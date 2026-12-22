@@ -82,6 +82,7 @@ from nmr_live.mc_mlx import (
 )
 from nmr_live.rans import (
     RANS_V3_TAG,
+    ChunkMotionField,
     NmrV2Decoder,
     decode_dct_blocks_rans,
     decode_int8_rans,
@@ -576,6 +577,8 @@ class _V2ChunkDecodeState:
         self._z_hat_prev: np.ndarray | None = None
         self._c_dec: NmrV2Decoder | None = c_decoder
         self._c_dirty: bool = False
+        self._last_motion: ChunkMotionField | None = None
+        self._motion_from_c: bool = False
         if self._c_dec is None and 1 <= channels <= 32 and lat_h > 0 and lat_w > 0:
             q_tier = quality if quality is not None else _QUALITY_BY_STEP_V2.get(float(base_step))
             if q_tier is not None:
@@ -653,20 +656,82 @@ class _V2ChunkDecodeState:
         self._z_hat_prev = val
         self._c_dirty = False
 
+    def last_motion_field(self) -> ChunkMotionField | None:
+        if self._motion_from_c and self._c_dec is not None:
+            return self._c_dec.last_motion_field()
+        return self._last_motion
+
+    def _extract_chunk_motion_py(self, chunk_bytes: bytes) -> ChunkMotionField | None:
+        if not chunk_bytes:
+            return None
+        tag = chunk_bytes[0]
+        bh = (self.lat_h + 7) // 8
+        bw = (self.lat_w + 7) // 8
+        if tag == _V2_TAG_P:
+            l_mv8, l_sf, l_sub, n_sub = _P_CHUNK_HDR.unpack_from(chunk_bytes, 1)
+            pos = 1 + _P_CHUNK_HDR.size
+            dmv8 = decode_int8_rans(chunk_bytes[pos : pos + l_mv8], (bh, bw, 2))
+            pos += l_mv8
+            mvs_8 = _decode_mv8_1d(dmv8)
+            split_flags = decode_int8_rans(chunk_bytes[pos : pos + l_sf], (bh, bw))
+            pos += l_sf
+            sub_deltas = decode_int8_rans(chunk_bytes[pos : pos + l_sub], (n_sub, 2))
+            return ChunkMotionField(
+                mvs_8=mvs_8,
+                split_flags=split_flags,
+                sub_deltas=sub_deltas,
+                subpel_scale=self.subpel_scale,
+                obmc=self.obmc,
+            )
+        if tag in _V2_COMPACT_P_TAGS:
+            if tag == _V2_TAG_KLT_REFRESH_P:
+                hdr_nbytes = _klt_refresh_header_nbytes(self.channels)
+                p_payload = chunk_bytes[1 + hdr_nbytes :]
+            else:
+                p_payload = chunk_bytes[1:]
+            p_flags = p_payload[0]
+            hdr_struct = _P_CHUNK_HDR if (p_flags & _P_V2_FLAG_LONG_LEN) else _P_V2_CHUNK_HDR_COMPACT
+            pos = 1 + hdr_struct.size
+            l_mv8, l_sf, l_sub, n_sub = hdr_struct.unpack_from(p_payload, 1)
+            dmv8 = decode_int8_rans(p_payload[pos : pos + l_mv8], (bh, bw, 2))
+            pos += l_mv8
+            mvs_8 = _decode_mv8_2d_median(dmv8) if (p_flags & _P_V2_FLAG_MV_2D) else _decode_mv8_1d(dmv8)
+            split_flags = decode_split_flags_compact(p_payload[pos : pos + l_sf], (bh, bw))
+            pos += l_sf
+            sub_deltas = decode_int8_rans(p_payload[pos : pos + l_sub], (n_sub, 2))
+            return ChunkMotionField(
+                mvs_8=mvs_8,
+                split_flags=split_flags,
+                sub_deltas=sub_deltas,
+                subpel_scale=self.subpel_scale,
+                obmc=self.obmc,
+            )
+        return None
+
     def set_klt_basis(self, means: np.ndarray, klt_u: np.ndarray) -> None:
         self._means = means
         self._klt_u = klt_u
         self._klt_t = klt_u.T  # Inverse of orthonormal KLT
         self._klt_inv_w = np.ascontiguousarray(self._klt_t * self.inv_w[:, None], dtype=np.float32)
         self._c_dirty = False
+        self._last_motion = None
+        self._motion_from_c = False
         if self._c_dec is not None:
             self._c_dec.reset(means, klt_u)
 
-    def decode_chunk(self, chunk_bytes: bytes, *, unproject: bool = True) -> np.ndarray | None:
+    def decode_chunk(
+        self,
+        chunk_bytes: bytes,
+        *,
+        unproject: bool = True,
+        capture_motion: bool = False,
+    ) -> np.ndarray | None:
         decode_v2_chunk = _resolve_decode_v2_chunk()
         if self._c_dec is not None and not _use_mlx() and decode_v2_chunk is _decode_v2_chunk:
             out = self._c_dec.decode_chunk(chunk_bytes, unproject=unproject)
             self._c_dirty = True
+            self._motion_from_c = True
+            self._last_motion = None
             return out
         self._sync_from_c()
         if chunk_bytes and chunk_bytes[0] in _V2_KLT_REFRESH_TAGS:
@@ -688,6 +753,8 @@ class _V2ChunkDecodeState:
         )
         self._z_hat_prev = z_hat_cur
         self._c_dirty = False
+        self._motion_from_c = False
+        self._last_motion = self._extract_chunk_motion_py(chunk_bytes) if capture_motion else None
         if not unproject:
             return None
         return klt_unproject_f32_c(self._klt_inv_w, z_hat_cur, means=self._means)
@@ -774,6 +841,64 @@ def iter_nmrl_chunks_from_file(
         yield from chunk_iter
 
 
+def iter_nmrl_chunks_with_motion(
+    data: bytes,
+    *,
+    start_chunk: int = 0,
+) -> Iterator[tuple[int, np.ndarray, ChunkMotionField | None]]:
+    """Stream `(chunk_idx, z_chunk, motion_field)` sequentially from NMR1/NMR2 bytes."""
+    hdr = unpack_nmrl_header(data)
+    if hdr.version == NMR_VERSION:
+        for t, z_chunk in _iter_v1_chunks(
+            hdr,
+            lambda idx: data[hdr.chunk_offsets[idx] : hdr.chunk_offsets[idx] + hdr.chunk_lengths[idx]],
+            limit=hdr.n_chunks,
+            start_chunk=start_chunk,
+        ):
+            yield t, z_chunk, None
+        return
+
+    assert hdr.klt_u is not None
+    if start_chunk >= hdr.n_chunks:
+        return
+    state = _V2ChunkDecodeState.from_header(hdr)
+
+    decode_start = 0
+    if start_chunk > 0:
+        for t in range(start_chunk, -1, -1):
+            off = hdr.chunk_offsets[t]
+            ln = hdr.chunk_lengths[t]
+            if ln > 0 and data[off] in _V2_INTRA_TAGS:
+                decode_start = t
+                break
+
+    if (
+        decode_start > 0
+        and (hdr.flags & NMR2_FLAG_ADAPTIVE_KLT)
+        and hdr.chunk_lengths[decode_start] > 0
+        and data[hdr.chunk_offsets[decode_start]] != _V2_TAG_KLT_REFRESH_I
+    ):
+        mv_data = memoryview(data)
+        klt_hdr_end = 1 + _klt_refresh_header_nbytes(hdr.channels)
+        for t in range(decode_start - 1, -1, -1):
+            off = hdr.chunk_offsets[t]
+            ln = hdr.chunk_lengths[t]
+            if ln > 0 and data[off] in _V2_KLT_REFRESH_TAGS:
+                new_means, new_klt_u = _parse_klt_refresh_header(
+                    mv_data[off : off + min(ln, klt_hdr_end)], hdr.channels
+                )
+                state.set_klt_basis(new_means, new_klt_u)
+                break
+
+    for t in range(decode_start, hdr.n_chunks):
+        off = hdr.chunk_offsets[t]
+        ln = hdr.chunk_lengths[t]
+        want = t >= start_chunk
+        denorm = state.decode_chunk(data[off : off + ln], unproject=want, capture_motion=want)
+        if denorm is not None:
+            yield t, denorm[None], state.last_motion_field()
+
+
 def iter_nmrl_chunks(data: bytes, *, start_chunk: int = 0) -> Iterator[tuple[int, np.ndarray]]:
     """Stream denormalized latent chunks ``[1, C, H, W]`` sequentially from NMR1/NMR2 bytes."""
     hdr = unpack_nmrl_header(data)
@@ -824,6 +949,19 @@ def iter_nmrl_chunks(data: bytes, *, start_chunk: int = 0) -> Iterator[tuple[int
         denorm = state.decode_chunk(data[off : off + ln], unproject=(t >= start_chunk))
         if denorm is not None:
             yield t, denorm[None]
+
+
+def unpack_nmrl_with_motion(
+    data: bytes,
+) -> tuple[np.ndarray, NmrlHeader, dict[str, int], list[ChunkMotionField | None]]:
+    """Decode full latent tensor ``[1, C, T, H, W]``, header, wire audit, and per-chunk decoded MVs."""
+    hdr = unpack_nmrl_header(data)
+    out = np.empty((1, hdr.channels, hdr.n_chunks, hdr.lat_h, hdr.lat_w), dtype=np.float32)
+    motions: list[ChunkMotionField | None] = [None] * hdr.n_chunks
+    for t, z_chunk, motion in iter_nmrl_chunks_with_motion(data):
+        out[0, :, t, :, :] = z_chunk[0]
+        motions[t] = motion
+    return out, hdr, audit_nmrl(data), motions
 
 
 def unpack_nmrl(data: bytes) -> tuple[np.ndarray, NmrlHeader, dict[str, int]]:

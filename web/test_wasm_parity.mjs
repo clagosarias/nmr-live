@@ -5,19 +5,28 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import init from './build/nmr_wasm.js';
-import {auditNmrl, readStream, decodeChunks, applyLatentGrade, morphLatentStreams, slerpInterpolate2x} from './src/nmr2_unpacker.js';
+import {
+  auditNmrl,
+  readStream,
+  decodeChunks,
+  parseNmrl,
+  applyLatentGrade,
+  morphLatentStreams,
+  slerpInterpolate2x,
+  mcSlerpInterpolate,
+} from './src/nmr2_unpacker.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const python = process.env.PYTHON || (existsSync(root+'.venv/bin/python') ? root+'.venv/bin/python' : 'python3');
 const dir = mkdtempSync(join(tmpdir(), 'nmr2-'));
 const wasm = await init();
-function compare(name, chunks) {
+function compare(name, chunks, tol = 1e-4) {
   const b = readFileSync(join(dir, name));
   const expected = new Float32Array(b.buffer, b.byteOffset, b.byteLength/4);
   let max = 0, pos = 0;
   for (const z of chunks) for (let i=0; i<z.length; i++) max = Math.max(max, Math.abs(z[i]-expected[pos++]));
   assert.equal(pos, expected.length);
-  assert(max < 1e-4, name+' max error '+max);
+  assert(max < tol, name+' max error '+max+' >= '+tol);
   return max;
 }
 
@@ -30,7 +39,10 @@ try {
     const bytes = readFileSync(path);
     assert.deepEqual(auditNmrl(bytes), audit);
     assert.throws(() => auditNmrl(bytes.subarray(0,-1)));
-    const chunks = [...decodeChunks(bytes, wasm)];
+    const header = parseNmrl(bytes);
+    const motions = [];
+    const chunks = [...decodeChunks(bytes, wasm, header, {onMotion: mv => motions.push(mv)})];
+    assert.equal(motions.length, chunks.length);
     const max = compare(name, chunks);
     // Split both the fixed header and payloads, including across length fields.
     let cursor = 0;
@@ -65,6 +77,29 @@ try {
       compare('slow', slerpInterpolate2x(chunks, wasm));
       compare('look', applyLatentGrade(chunks, 1.2, -.5, wasm));
       compare('blend', morphLatentStreams(chunks.slice(0,8), chunks.slice(8), 3, wasm).slice(5,8));
+      const mc2 = mcSlerpInterpolate(chunks, {factor: 2, motions, latH: header.lat_h, latW: header.lat_w, wasm});
+      const mc4 = mcSlerpInterpolate(chunks, {factor: 4, motions, latH: header.lat_h, latW: header.lat_w, wasm});
+      const err2 = compare('mc_slow2x', mc2, 1e-5);
+      const err4 = compare('mc_slow4x', mc4, 1e-5);
+      // Verify slerpInterpolate2x options path matches mcSlerpInterpolate bit-for-bit
+      const via2x = slerpInterpolate2x(chunks, wasm, {motions, latH: header.lat_h, latW: header.lat_w});
+      assert.equal(via2x.length, mc2.length);
+      for (let i = 0; i < mc2.length; i++) assert.deepEqual(via2x[i], mc2[i]);
+      // Verify intra/cut chunks (motions[t] === null) match unwarped SLERP
+      const slerp2 = slerpInterpolate2x(chunks, wasm);
+      for (let t = 1; t < motions.length; t++) {
+        if (motions[t] === null) assert.deepEqual(mc2[2 * t - 1], slerp2[2 * t - 1]);
+      }
+      console.log('modern MC-SLERP parity: 2x max_err', err2.toExponential(3), '4x max_err', err4.toExponential(3));
+    } else if (name === 'alpine_lake') {
+      const t0 = performance.now();
+      const mc2 = mcSlerpInterpolate(chunks, {factor: 2, motions, latH: header.lat_h, latW: header.lat_w, wasm});
+      const ms2 = performance.now() - t0;
+      const mc4 = mcSlerpInterpolate(chunks, {factor: 4, motions, latH: header.lat_h, latW: header.lat_w, wasm});
+      const err2 = compare('alpine_mc_slow2x', mc2, 1e-5);
+      const err4 = compare('alpine_mc_slow4x', mc4, 1e-5);
+      console.log('alpine_lake MC-SLERP parity: 2x max_err', err2.toExponential(3),
+        '4x max_err', err4.toExponential(3), `(${(ms2 / (chunks.length - 1)).toFixed(3)} ms/mid)`);
     }
   }
   console.log('Mean warmed unpack', (total/count).toFixed(3), 'ms/chunk');

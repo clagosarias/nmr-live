@@ -40,7 +40,7 @@ from nmr_live._codec_wire import (
     _pack_nmr2_live_init,
 )
 from nmr_live.mc_mlx import WAN21_CH_WEIGHTS, fit_klt_transform
-from nmr_live.rans import NmrV2Decoder
+from nmr_live.rans import ChunkMotionField, NmrV2Decoder
 
 
 class Nmr2LivePacker:
@@ -379,8 +379,12 @@ class Nmr2LiveUnpacker:
     def z_hat_prev(self) -> np.ndarray | None:
         return self._state.z_hat_prev
 
-    def decode_chunk(self, chunk_bytes: bytes) -> np.ndarray:
+    def decode_chunk(self, chunk_bytes: bytes, *, capture_motion: bool = False) -> np.ndarray:
         """Decode one arriving NMR2 chunk blob into denormalized latent ``[1, C, 1, H, W]``."""
-        denorm = self._state.decode_chunk(chunk_bytes, unproject=True)
+        denorm = self._state.decode_chunk(chunk_bytes, unproject=True, capture_motion=capture_motion)
         assert denorm is not None
         return denorm[None, :, None, :, :]
+
+    def last_motion_field(self) -> ChunkMotionField | None:
+        """Return compact decoded MV metadata for the most recent chunk, or ``None`` for intra."""
+        return self._state.last_motion_field()

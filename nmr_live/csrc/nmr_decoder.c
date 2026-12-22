@@ -49,6 +49,8 @@ struct nmr_decoder {
     int32_t subpel_scale;
     int32_t obmc;
     int32_t has_prev;
+    int32_t last_has_mv;
+    int32_t last_n_sub;
     size_t n_spatial;
     size_t n_elems;
 
@@ -475,6 +477,8 @@ NMR_API int32_t nmr_decoder_reset(
     if ((means == NULL) != (klt_u == NULL)) return -1;
 
     dec->has_prev = 0;
+    dec->last_has_mv = 0;
+    dec->last_n_sub = 0;
     if (means != NULL && klt_u != NULL) {
         nmr_update_klt_basis(dec, means, klt_u);
     } else {
@@ -560,6 +564,7 @@ NMR_API int32_t nmr_decoder_decode_chunk(
 
     int32_t is_i_chunk = 0;
     int32_t commit_klt = 0;
+    int32_t decoded_n_sub = 0;
     double step_t = dec->base_step;
     const uint8_t *rans_coeff = NULL;
     int32_t rans_len = 0;
@@ -609,6 +614,7 @@ NMR_API int32_t nmr_decoder_decode_chunk(
         }
 
         const int32_t n_sub = (int32_t)n_sub_u;
+        decoded_n_sub = n_sub;
         int32_t pos = 15;
         if (rans_decode_int8_stream(chunk + pos, (int32_t)l_mv8, n_blocks * 2, dec->dmv8) != 0) {
             return -1;
@@ -702,6 +708,7 @@ NMR_API int32_t nmr_decoder_decode_chunk(
         }
 
         const int32_t n_sub = (int32_t)n_sub_u;
+        decoded_n_sub = n_sub;
         int32_t pos = 1 + hdr_size;
         if (rans_decode_int8_stream(p_payload + pos, (int32_t)l_mv8, n_blocks * 2, dec->dmv8) != 0) {
             return -1;
@@ -787,6 +794,8 @@ NMR_API int32_t nmr_decoder_decode_chunk(
         nmr_update_klt_basis(dec, dec->tmp_means, dec->tmp_klt_u);
     }
     dec->has_prev = 1;
+    dec->last_has_mv = is_i_chunk ? 0 : 1;
+    dec->last_n_sub = is_i_chunk ? 0 : decoded_n_sub;
 
     if (unproject != 0) {
         if (nmr_klt_unproject_f32(
@@ -846,6 +855,48 @@ NMR_API const float *nmr_decoder_get_z_hat_prev(const nmr_decoder_t *dec) {
     return (dec && dec->has_prev) ? dec->z_hat_prev : NULL;
 }
 
+NMR_API int32_t nmr_decoder_get_mv_info(
+    const nmr_decoder_t *dec,
+    nmr_mv_info_t *out_info
+) {
+    if (!dec || !out_info) return -1;
+    out_info->has_mv = dec->last_has_mv;
+    out_info->bh = dec->bh;
+    out_info->bw = dec->bw;
+    out_info->n_sub = dec->last_n_sub;
+    out_info->subpel_scale = dec->subpel_scale;
+    out_info->obmc = dec->obmc;
+    return 0;
+}
+
+NMR_API int32_t nmr_decoder_get_last_has_mv(const nmr_decoder_t *dec) {
+    return dec ? dec->last_has_mv : 0;
+}
+
+NMR_API int32_t nmr_decoder_get_last_n_sub(const nmr_decoder_t *dec) {
+    return dec ? dec->last_n_sub : 0;
+}
+
+NMR_API int32_t nmr_decoder_get_subpel_scale(const nmr_decoder_t *dec) {
+    return dec ? dec->subpel_scale : 0;
+}
+
+NMR_API int32_t nmr_decoder_get_obmc(const nmr_decoder_t *dec) {
+    return dec ? dec->obmc : 0;
+}
+
+NMR_API const int8_t *nmr_decoder_get_mvs_8(const nmr_decoder_t *dec) {
+    return (dec && dec->last_has_mv) ? dec->mvs_8 : NULL;
+}
+
+NMR_API const int8_t *nmr_decoder_get_split_flags(const nmr_decoder_t *dec) {
+    return (dec && dec->last_has_mv) ? dec->split_flags : NULL;
+}
+
+NMR_API const int8_t *nmr_decoder_get_sub_deltas(const nmr_decoder_t *dec) {
+    return (dec && dec->last_has_mv && dec->last_n_sub > 0) ? dec->sub_deltas : NULL;
+}
+
 /* =========================================================================
  * SIMD128-accelerated latent transforms (SLERP & per-channel affine grade)
  * ========================================================================= */
@@ -866,12 +917,22 @@ static inline void nmr_slerp_weights_scalar(
         float dot = ab / (na * nb);
         if (dot > 1.0f) dot = 1.0f;
         else if (dot < -1.0f) dot = -1.0f;
-        float angle = acosf(dot);
-        float s = sinf(angle);
-        if (s > 1e-4f) {
-            float norm = (u * na + v * nb) / s;
-            u = (norm * sinf(u * angle)) / na;
-            v = (norm * sinf(v * angle)) / nb;
+        if (fabsf(t - 0.5f) < 1e-7f) {
+            float sin2 = 1.0f - dot * dot;
+            if (sin2 > 1e-8f) {
+                float denom = sqrtf(2.0f * (1.0f + dot));
+                float coeff = (0.5f * (na + nb)) / denom;
+                u = coeff / na;
+                v = coeff / nb;
+            }
+        } else {
+            float angle = acosf(dot);
+            float s = sinf(angle);
+            if (s > 1e-4f) {
+                float norm = (u * na + v * nb) / s;
+                u = (norm * sinf(u * angle)) / na;
+                v = (norm * sinf(v * angle)) / nb;
+            }
         }
     }
     *out_u = u;
@@ -984,6 +1045,366 @@ NMR_API int32_t nmr_slerp_f32(
         }
     }
     return 0;
+}
+
+#if defined(__wasm_simd128__)
+static inline void nmr_slerp_weights_v128(
+    v128_t v_aa,
+    v128_t v_bb,
+    v128_t v_ab,
+    float t,
+    int is_mid,
+    v128_t *out_u,
+    v128_t *out_v
+) {
+    if (is_mid) {
+        const v128_t v_half = wasm_f32x4_splat(0.5f);
+        const v128_t v_one = wasm_f32x4_splat(1.0f);
+        const v128_t v_neg_one = wasm_f32x4_splat(-1.0f);
+        const v128_t v_two = wasm_f32x4_splat(2.0f);
+        const v128_t v_eps_norm = wasm_f32x4_splat(1e-6f);
+        const v128_t v_eps_sin2 = wasm_f32x4_splat(1e-8f);
+        const v128_t v_safe = wasm_f32x4_splat(1.0f);
+
+        v128_t na = wasm_f32x4_sqrt(v_aa);
+        v128_t nb = wasm_f32x4_sqrt(v_bb);
+        v128_t ok_n = wasm_v128_and(
+            wasm_f32x4_gt(na, v_eps_norm),
+            wasm_f32x4_gt(nb, v_eps_norm)
+        );
+        v128_t safe_na = wasm_v128_bitselect(na, v_safe, ok_n);
+        v128_t safe_nb = wasm_v128_bitselect(nb, v_safe, ok_n);
+        v128_t dot = wasm_f32x4_div(v_ab, wasm_f32x4_mul(safe_na, safe_nb));
+        dot = wasm_f32x4_pmin(v_one, wasm_f32x4_pmax(v_neg_one, dot));
+        v128_t sin2 = wasm_f32x4_sub(v_one, wasm_f32x4_mul(dot, dot));
+        v128_t valid = wasm_v128_and(ok_n, wasm_f32x4_gt(sin2, v_eps_sin2));
+        v128_t denom_arg = wasm_f32x4_mul(v_two, wasm_f32x4_add(v_one, dot));
+        v128_t safe_denom = wasm_f32x4_sqrt(wasm_v128_bitselect(denom_arg, v_safe, valid));
+        v128_t coeff = wasm_f32x4_div(
+            wasm_f32x4_mul(v_half, wasm_f32x4_add(safe_na, safe_nb)),
+            safe_denom
+        );
+        *out_u = wasm_v128_bitselect(wasm_f32x4_div(coeff, safe_na), v_half, valid);
+        *out_v = wasm_v128_bitselect(wasm_f32x4_div(coeff, safe_nb), v_half, valid);
+    } else {
+        float aa4[4], bb4[4], ab4[4], u4[4], v4[4];
+        wasm_v128_store(aa4, v_aa);
+        wasm_v128_store(bb4, v_bb);
+        wasm_v128_store(ab4, v_ab);
+        for (int k = 0; k < 4; ++k) {
+            nmr_slerp_weights_scalar(aa4[k], bb4[k], ab4[k], t, &u4[k], &v4[k]);
+        }
+        *out_u = wasm_v128_load(u4);
+        *out_v = wasm_v128_load(v4);
+    }
+}
+#endif
+
+static void nmr_mc_slerp_blend_f32(
+    const float *a,
+    const float *b,
+    const float *wa,
+    const float *wb,
+    int32_t channels,
+    int32_t plane,
+    float alpha,
+    float *out
+) {
+    const size_t c_sz = (size_t)channels;
+    const size_t p_sz = (size_t)plane;
+    size_t p = 0u;
+
+#if defined(__wasm_simd128__)
+    const int is_mid = (fabsf(alpha - 0.5f) < 1e-7f);
+    const v128_t v_zero = wasm_f32x4_splat(0.0f);
+    const v128_t v_one = wasm_f32x4_splat(1.0f);
+    const v128_t v_eps = wasm_f32x4_splat(1e-6f);
+
+    for (; p + 4u <= p_sz; p += 4u) {
+        v128_t v_waa = v_zero;
+        v128_t v_wbb = v_zero;
+        v128_t v_wab = v_zero;
+        v128_t v_err_mc = v_zero;
+        v128_t v_err_unw = v_zero;
+
+        for (size_t c = 0u; c < c_sz; ++c) {
+            const size_t off = c * p_sz + p;
+            v128_t vwa = wasm_v128_load(wa + off);
+            v128_t vwb = wasm_v128_load(wb + off);
+            v128_t va = wasm_v128_load(a + off);
+            v128_t vb = wasm_v128_load(b + off);
+            v128_t dw = wasm_f32x4_sub(vwa, vwb);
+            v128_t du = wasm_f32x4_sub(va, vb);
+            v_waa = MC_WASM_FMA(v_waa, vwa, vwa);
+            v_wbb = MC_WASM_FMA(v_wbb, vwb, vwb);
+            v_wab = MC_WASM_FMA(v_wab, vwa, vwb);
+            v_err_mc = MC_WASM_FMA(v_err_mc, dw, dw);
+            v_err_unw = MC_WASM_FMA(v_err_unw, du, du);
+        }
+
+        v128_t vu_mc, vv_mc;
+        nmr_slerp_weights_v128(v_waa, v_wbb, v_wab, alpha, is_mid, &vu_mc, &vv_mc);
+
+        v128_t occ_mask = wasm_f32x4_gt(v_err_mc, v_err_unw);
+        if (!wasm_v128_any_true(occ_mask)) {
+            for (size_t c = 0u; c < c_sz; ++c) {
+                const size_t off = c * p_sz + p;
+                v128_t vwa = wasm_v128_load(wa + off);
+                v128_t vwb = wasm_v128_load(wb + off);
+                v128_t res = MC_WASM_FMA(wasm_f32x4_mul(vu_mc, vwa), vv_mc, vwb);
+                wasm_v128_store(out + off, res);
+            }
+        } else {
+            v128_t v_aa = v_zero;
+            v128_t v_bb = v_zero;
+            v128_t v_ab = v_zero;
+            for (size_t c = 0u; c < c_sz; ++c) {
+                const size_t off = c * p_sz + p;
+                v128_t va = wasm_v128_load(a + off);
+                v128_t vb = wasm_v128_load(b + off);
+                v_aa = MC_WASM_FMA(v_aa, va, va);
+                v_bb = MC_WASM_FMA(v_bb, vb, vb);
+                v_ab = MC_WASM_FMA(v_ab, va, vb);
+            }
+            v128_t vu_unw, vv_unw;
+            nmr_slerp_weights_v128(v_aa, v_bb, v_ab, alpha, is_mid, &vu_unw, &vv_unw);
+
+            v128_t denom = wasm_f32x4_pmax(v_err_mc, v_eps);
+            v128_t ratio = wasm_f32x4_div(v_err_unw, denom);
+            v128_t w_mc = wasm_v128_bitselect(
+                wasm_f32x4_pmin(v_one, wasm_f32x4_pmax(v_zero, ratio)),
+                v_one,
+                occ_mask
+            );
+            v128_t w_unw = wasm_f32x4_sub(v_one, w_mc);
+
+            for (size_t c = 0u; c < c_sz; ++c) {
+                const size_t off = c * p_sz + p;
+                v128_t vwa = wasm_v128_load(wa + off);
+                v128_t vwb = wasm_v128_load(wb + off);
+                v128_t va = wasm_v128_load(a + off);
+                v128_t vb = wasm_v128_load(b + off);
+                v128_t s_mc = MC_WASM_FMA(wasm_f32x4_mul(vu_mc, vwa), vv_mc, vwb);
+                v128_t s_unw = MC_WASM_FMA(wasm_f32x4_mul(vu_unw, va), vv_unw, vb);
+                v128_t res = MC_WASM_FMA(wasm_f32x4_mul(w_mc, s_mc), w_unw, s_unw);
+                wasm_v128_store(out + off, res);
+            }
+        }
+    }
+#endif
+
+    for (; p < p_sz; ++p) {
+        float waa = 0.0f;
+        float wbb = 0.0f;
+        float wab = 0.0f;
+        float err_mc = 0.0f;
+        float err_unw = 0.0f;
+        for (size_t c = 0u; c < c_sz; ++c) {
+            const size_t off = c * p_sz + p;
+            const float wav = wa[off];
+            const float wbv = wb[off];
+            const float av = a[off];
+            const float bv = b[off];
+            const float dw = wav - wbv;
+            const float du = av - bv;
+            waa += wav * wav;
+            wbb += wbv * wbv;
+            wab += wav * wbv;
+            err_mc += dw * dw;
+            err_unw += du * du;
+        }
+        float u_mc = 0.0f;
+        float v_mc = 0.0f;
+        nmr_slerp_weights_scalar(waa, wbb, wab, alpha, &u_mc, &v_mc);
+
+        if (err_mc <= err_unw) {
+            for (size_t c = 0u; c < c_sz; ++c) {
+                const size_t off = c * p_sz + p;
+                out[off] = u_mc * wa[off] + v_mc * wb[off];
+            }
+        } else {
+            float aa = 0.0f;
+            float bb = 0.0f;
+            float ab = 0.0f;
+            for (size_t c = 0u; c < c_sz; ++c) {
+                const size_t off = c * p_sz + p;
+                const float av = a[off];
+                const float bv = b[off];
+                aa += av * av;
+                bb += bv * bv;
+                ab += av * bv;
+            }
+            float u_unw = 0.0f;
+            float v_unw = 0.0f;
+            nmr_slerp_weights_scalar(aa, bb, ab, alpha, &u_unw, &v_unw);
+            float denom = (err_mc > 1e-6f) ? err_mc : 1e-6f;
+            float w_mc = err_unw / denom;
+            if (w_mc < 0.0f) w_mc = 0.0f;
+            else if (w_mc > 1.0f) w_mc = 1.0f;
+            const float w_unw = 1.0f - w_mc;
+            for (size_t c = 0u; c < c_sz; ++c) {
+                const size_t off = c * p_sz + p;
+                const float s_mc = u_mc * wa[off] + v_mc * wb[off];
+                const float s_unw = u_unw * a[off] + v_unw * b[off];
+                out[off] = w_mc * s_mc + w_unw * s_unw;
+            }
+        }
+    }
+}
+
+NMR_API int32_t nmr_mc_slerp_f32(
+    const float *a,
+    const float *b,
+    int32_t channels,
+    int32_t h,
+    int32_t w,
+    const int8_t *mvs_8,
+    const int8_t *split_flags,
+    const int8_t *sub_mv_deltas,
+    int32_t n_sub,
+    int32_t subpel_scale,
+    int32_t use_obmc,
+    float alpha,
+    float *out
+) {
+    if (!a || !b || !out || channels <= 0 || h <= 0 || w <= 0) {
+        return -1;
+    }
+    if (!isfinite(alpha)) {
+        return -1;
+    }
+    const size_t plane_sz = (size_t)h * (size_t)w;
+    if (plane_sz > (size_t)INT32_MAX || (size_t)channels > SIZE_MAX / plane_sz) {
+        return -1;
+    }
+    const size_t n_elems = (size_t)channels * plane_sz;
+    const int32_t plane = (int32_t)plane_sz;
+
+    if (alpha <= 0.0f) {
+        memcpy(out, a, n_elems * sizeof(float));
+        return 0;
+    }
+    if (alpha >= 1.0f) {
+        memcpy(out, b, n_elems * sizeof(float));
+        return 0;
+    }
+
+    /* Automatic SLERP fallback for intra / scene-cut / morphed chunks without MV metadata. */
+    if (!mvs_8 || !split_flags) {
+        return nmr_slerp_f32(a, b, channels, plane, alpha, out);
+    }
+    if (subpel_scale != 2 && subpel_scale != 4) {
+        return -1;
+    }
+    if (n_sub < 0 || (n_sub > 0 && !sub_mv_deltas)) {
+        return -1;
+    }
+
+    const int32_t gh8 = (h + 7) / 8;
+    const int32_t gw8 = (w + 7) / 8;
+    const int32_t gh4 = gh8 * 2;
+    const int32_t gw4 = gw8 * 2;
+    const size_t mv4_elems = (size_t)gh4 * (size_t)gw4 * 2u;
+    if (mv4_elems > SIZE_MAX / sizeof(int32_t)) {
+        return -1;
+    }
+
+    int32_t *mv4_a = (int32_t *)malloc(mv4_elems * sizeof(int32_t));
+    int32_t *mv4_b = (int32_t *)malloc(mv4_elems * sizeof(int32_t));
+    if (!mv4_a || !mv4_b) {
+        free(mv4_a);
+        free(mv4_b);
+        return -1;
+    }
+
+    /* Exact 1/16-pel scaling for quarter-pel (subpel=4) and half-pel (subpel=2) MVs,
+     * preserving full fractional precision at both 2x (0.5) and 4x (0.25, 0.5, 0.75).
+     */
+    const double to16 = 16.0 / (double)subpel_scale;
+    const double s_a = (double)alpha * to16;
+    const double s_b = -(1.0 - (double)alpha) * to16;
+
+    int32_t sub_idx = 0;
+    int any_nonzero = 0;
+    for (int32_t gi = 0; gi < gh8; ++gi) {
+        for (int32_t gj = 0; gj < gw8; ++gj) {
+            const int32_t idx8 = gi * gw8 + gj;
+            const int32_t py = (int32_t)mvs_8[idx8 * 2 + 0];
+            const int32_t px = (int32_t)mvs_8[idx8 * 2 + 1];
+            if (split_flags[idx8] != 0) {
+                if (sub_idx + 4 > n_sub) {
+                    free(mv4_a);
+                    free(mv4_b);
+                    return -1;
+                }
+                for (int32_t sy = 0; sy < 2; ++sy) {
+                    for (int32_t sx = 0; sx < 2; ++sx) {
+                        const int32_t idx4 = (gi * 2 + sy) * gw4 + (gj * 2 + sx);
+                        const int32_t my = py + (int32_t)sub_mv_deltas[sub_idx * 2 + 0];
+                        const int32_t mx = px + (int32_t)sub_mv_deltas[sub_idx * 2 + 1];
+                        const int32_t my_a = (int32_t)llround((double)my * s_a);
+                        const int32_t mx_a = (int32_t)llround((double)mx * s_a);
+                        const int32_t my_b = (int32_t)llround((double)my * s_b);
+                        const int32_t mx_b = (int32_t)llround((double)mx * s_b);
+                        mv4_a[idx4 * 2 + 0] = my_a;
+                        mv4_a[idx4 * 2 + 1] = mx_a;
+                        mv4_b[idx4 * 2 + 0] = my_b;
+                        mv4_b[idx4 * 2 + 1] = mx_b;
+                        if ((my_a | mx_a | my_b | mx_b) != 0) any_nonzero = 1;
+                        sub_idx++;
+                    }
+                }
+            } else {
+                const int32_t my_a = (int32_t)llround((double)py * s_a);
+                const int32_t mx_a = (int32_t)llround((double)px * s_a);
+                const int32_t my_b = (int32_t)llround((double)py * s_b);
+                const int32_t mx_b = (int32_t)llround((double)px * s_b);
+                if ((my_a | mx_a | my_b | mx_b) != 0) any_nonzero = 1;
+                for (int32_t sy = 0; sy < 2; ++sy) {
+                    for (int32_t sx = 0; sx < 2; ++sx) {
+                        const int32_t idx4 = (gi * 2 + sy) * gw4 + (gj * 2 + sx);
+                        mv4_a[idx4 * 2 + 0] = my_a;
+                        mv4_a[idx4 * 2 + 1] = mx_a;
+                        mv4_b[idx4 * 2 + 0] = my_b;
+                        mv4_b[idx4 * 2 + 1] = mx_b;
+                    }
+                }
+            }
+        }
+    }
+
+    if (!any_nonzero) {
+        free(mv4_a);
+        free(mv4_b);
+        return nmr_slerp_f32(a, b, channels, plane, alpha, out);
+    }
+
+    if (n_elems > SIZE_MAX / sizeof(float)) {
+        free(mv4_a);
+        free(mv4_b);
+        return -1;
+    }
+    float *wa = (float *)malloc(n_elems * sizeof(float));
+    float *wb = (float *)malloc(n_elems * sizeof(float));
+    mc_reconstruct_scratch_t scratch;
+    memset(&scratch, 0, sizeof(scratch));
+    int32_t rc = -1;
+    if (wa && wb) {
+        rc = mc_warp_mv4_f32_scratch(a, channels, h, w, mv4_a, 16, use_obmc ? 1 : 0, wa, &scratch);
+        if (rc == 0) {
+            rc = mc_warp_mv4_f32_scratch(b, channels, h, w, mv4_b, 16, use_obmc ? 1 : 0, wb, &scratch);
+        }
+        if (rc == 0) {
+            nmr_mc_slerp_blend_f32(a, b, wa, wb, channels, plane, alpha, out);
+        }
+    }
+
+    mc_reconstruct_scratch_free(&scratch);
+    free(wa);
+    free(wb);
+    free(mv4_a);
+    free(mv4_b);
+    return rc;
 }
 
 NMR_API int32_t nmr_latent_channel_stats_f32(

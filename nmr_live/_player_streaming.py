@@ -214,14 +214,18 @@ def _safe_error_message(exc: Exception, default: str = "Internal server error") 
 def _iter_latent_chunks(
     data: bytes,
     *,
-    slowmo: bool = False,
+    slowmo: bool | int = False,
+    interp_mode: str = "mc-slerp",
     contrast: float = 1.0,
     warmth: float = 0.0,
 ) -> Iterator[tuple[int, np.ndarray]]:
     """Yield `(chunk_idx, z_chunk)` without holding MLX locks."""
+    factor = 2 if slowmo is True else (1 if slowmo is False else max(1, int(slowmo)))
     yield from iter_transformed_latent_chunks(
         data,
-        slowmo_2x=slowmo,
+        slowmo_2x=(factor == 2),
+        slowmo_factor=factor,
+        interp_mode=interp_mode,
         contrast=contrast,
         warmth=warmth,
     )
@@ -236,10 +240,11 @@ def _iter_decoded_stream_chunks(
     dec_req: str | None,
     compare_mode: str,
     enhance_req: str | None,
-    slowmo: bool,
+    slowmo: bool | int,
     contrast: float,
     warmth: float,
     split: bool,
+    interp_mode: str = "mc-slerp",
 ) -> Iterator[tuple[int, str, str, float, np.ndarray, np.ndarray | None]]:
     """Decode primary and optional split-compare reference chunks in lockstep, locking per chunk."""
     np_mod = _player_attr("np", np)
@@ -256,6 +261,7 @@ def _iter_decoded_stream_chunks(
             alt_key = "taehv" if dec_key != "taehv" else "lightvae"
         _, alt_dec = state.get_decoder(alt_key)
 
+    factor = 2 if slowmo is True else (1 if slowmo is False else max(1, int(slowmo)))
     ref_npz: Any = None
     ref_iter: Iterator[tuple[int, np.ndarray]] | None = None
     main_state: Any = None
@@ -265,12 +271,20 @@ def _iter_decoded_stream_chunks(
             ref_npz = np_mod.load((state.stream_dir / Path(name).name).with_suffix(".ref.npz"))
             ref_iter = iter_transformed_latent_chunks(
                 ref_npz["latents"],
-                slowmo_2x=slowmo,
+                slowmo_2x=(factor == 2),
+                slowmo_factor=factor,
+                interp_mode=interp_mode,
                 contrast=contrast,
                 warmth=warmth,
             )
 
-        for t, z_chunk in _iter_latent_chunks(data, slowmo=slowmo, contrast=contrast, warmth=warmth):
+        for t, z_chunk in _iter_latent_chunks(
+            data,
+            slowmo=slowmo,
+            interp_mode=interp_mode,
+            contrast=contrast,
+            warmth=warmth,
+        ):
             ref_z_chunk: np.ndarray | None = None
             if ref_iter is not None:
                 ref_item = next(ref_iter, None)
@@ -330,10 +344,11 @@ def _stream_frames_sse(
     dec_req: str | None,
     compare_mode: str,
     enhance_req: str | None,
-    slowmo: bool,
+    slowmo: bool | int,
     contrast: float,
     warmth: float,
     split: bool,
+    interp_mode: str = "mc-slerp",
 ) -> None:
     """Stream decoded frames as legacy SSE events, acquiring `state.mlx_lock` only per chunk."""
     try:
@@ -349,6 +364,7 @@ def _stream_frames_sse(
             contrast=contrast,
             warmth=warmth,
             split=split,
+            interp_mode=interp_mode,
         ):
             payload: dict[str, Any] = {
                 "chunk": t,
@@ -379,12 +395,13 @@ def _stream_frames_bin(
     dec_req: str | None,
     compare_mode: str,
     enhance_req: str | None,
-    slowmo: bool,
+    slowmo: bool | int,
     contrast: float,
     warmth: float,
     split: bool,
     fmt: str = "jpeg",
     quality: int | None = None,
+    interp_mode: str = "mc-slerp",
 ) -> None:
     """Stream decoded frames as length-prefixed binary JPEG (default, real-time) or WebP packets."""
     try:
@@ -400,6 +417,7 @@ def _stream_frames_bin(
             contrast=contrast,
             warmth=warmth,
             split=split,
+            interp_mode=interp_mode,
         ):
             frame_blobs, mime, enc_fmt = _encode_frame_batch(rgb_chunk, fmt=fmt, quality=quality)
 
