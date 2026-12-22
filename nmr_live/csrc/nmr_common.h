@@ -634,6 +634,17 @@ static inline void v3_ctx_reset(v3_ctx_t *ctx) {
     }
 }
 
+static inline int nmr_floor_log2_u32(uint32_t u) {
+    if (u <= 1u) return 0;
+#if defined(__GNUC__) || defined(__clang__)
+    return (int)(sizeof(unsigned int) * 8u - 1u) - __builtin_clz((unsigned int)u);
+#else
+    int nb = 0;
+    while ((u >> (nb + 1)) != 0u) nb++;
+    return nb;
+#endif
+}
+
 static inline int v3_eob_to_pt(int eob) {
     if (eob >= 32) return 6;
     if (eob >= 16) return 5;
