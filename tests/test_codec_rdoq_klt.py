@@ -1304,6 +1304,78 @@ def test_dequantize_v2_blocks_laplace_table_unquantized_fallback_and_idct8_parit
         assert got.shape == (c, h, w) and got.dtype == np.float32
         assert np.allclose(got, ref, atol=1e-5, rtol=1e-5)
 
+    # 3b. Sparse IDCT (-0.0f in AC, all-zero, DC-only, non-multiple-of-8), forward DCT, quantize NaN/Inf, dequant -32768
+    from nmr_live.rans import dct8_2d_c, quantize_v2_blocks_c
+
+    d8_64 = d8.astype(np.float64)
+    for h, w in ((1, 1), (5, 7), (8, 8), (13, 19), (16, 24)):
+        bh, bw = (h + 7) // 8, (w + 7) // 8
+        sblks = np.zeros((4, bh, bw, 8, 8), dtype=np.float32)
+        sblks[0, :, :, :, :] = np.float32(-0.0)
+        sblks[1, :, :, :, :] = np.float32(-0.0)
+        sblks[1, :, :, 0, 0] = np.float32(3.75)
+        sblks[2, :, :, 0, 0] = np.float32(-2.25)
+        sblks[3] = rng.normal(0.0, 1.5, size=(bh, bw, 8, 8)).astype(np.float32)
+
+        got_sp = idct8_2d_c(sblks, (h, w))
+        ref_sp_blks = np.einsum("ij,...jk,lk->...il", d8_64.T, sblks.astype(np.float64), d8_64.T)
+        ref_sp = ref_sp_blks.transpose(0, 1, 3, 2, 4).reshape(4, bh * 8, bw * 8)[:, :h, :w].astype(np.float32)
+        assert got_sp.shape == (4, h, w)
+        assert np.all(got_sp[0] == 0.0)
+        assert np.allclose(got_sp, ref_sp, atol=1e-5, rtol=1e-5)
+
+        fwd_c, fwd_hw = dct8_2d_c(got_sp)
+        assert fwd_hw == (h, w)
+        pad_h = bh * 8 - h
+        pad_w = bw * 8 - w
+        padded = np.pad(got_sp, ((0, 0), (0, pad_h), (0, pad_w)), mode="edge").astype(np.float64)
+        padded_blks = padded.reshape(4, bh, 8, bw, 8).transpose(0, 1, 3, 2, 4)
+        fwd_ref = np.einsum("ij,...jk,lk->...il", d8_64, padded_blks, d8_64).astype(np.float32)
+        assert fwd_c.shape == (4, bh, bw, 8, 8)
+        assert np.allclose(fwd_c, fwd_ref, atol=1e-5, rtol=1e-5)
+
+    q_step = np.float32(0.22)
+    q_thresh = np.float32(q_step * np.float32(0.60))
+    q_in = np.zeros((1, 1, 1, 8, 8), dtype=np.float32)
+    q_in[0, 0, 0, 0, 1] = np.float32(np.nan)
+    q_in[0, 0, 0, 0, 2] = np.float32(-np.nan)
+    q_in[0, 0, 0, 0, 3] = np.float32(np.inf)
+    q_in[0, 0, 0, 0, 4] = np.float32(-np.inf)
+    q_in[0, 0, 0, 0, 5] = np.float32(-0.0)
+    q_in[0, 0, 0, 0, 6] = q_thresh
+    q_in[0, 0, 0, 0, 7] = -q_thresh
+    q_in[0, 0, 0, 1, 0] = np.float32(np.nextafter(q_thresh, np.float32(0.0)))
+    q_in[0, 0, 0, 1, 1] = np.float32(-np.nextafter(q_thresh, np.float32(0.0)))
+    q_in[0, 0, 0, 1, 2] = np.float32(1e10)
+    q_in[0, 0, 0, 1, 3] = np.float32(-1e10)
+
+    q_out = quantize_v2_blocks_c(q_in, float(q_step), is_i_chunk=False)
+    assert int(q_out[0, 0, 0, 0, 1]) == 0
+    assert int(q_out[0, 0, 0, 0, 2]) == 0
+    assert int(q_out[0, 0, 0, 0, 3]) == 32767
+    assert int(q_out[0, 0, 0, 0, 4]) == -32767
+    assert int(q_out[0, 0, 0, 0, 5]) == 0
+    assert int(q_out[0, 0, 0, 0, 6]) == 1
+    assert int(q_out[0, 0, 0, 0, 7]) == -1
+    assert int(q_out[0, 0, 0, 1, 0]) == 0
+    assert int(q_out[0, 0, 0, 1, 1]) == 0
+    assert int(q_out[0, 0, 0, 1, 2]) == 32767
+    assert int(q_out[0, 0, 0, 1, 3]) == -32767
+
+    q_ext = np.zeros((1, 1, 1, 8, 8), dtype=np.int16)
+    q_ext[0, 0, 0, 0, 0] = 5
+    q_ext[0, 0, 0, 0, 1] = 1
+    q_ext[0, 0, 0, 0, 2] = -1
+    q_ext[0, 0, 0, 0, 3] = 32767
+    q_ext[0, 0, 0, 0, 4] = -32767
+    q_ext[0, 0, 0, 0, 5] = -32768
+    ext_rec = dequantize_v2_blocks_c(q_ext, float(q_step), np.full((1, 6), 0.5, dtype=np.float32), is_i_chunk=False)
+    assert np.all(np.isfinite(ext_rec))
+    assert ext_rec[0, 0, 0, 0, 0] == np.float32(5.0 * float(q_step))
+    assert ext_rec[0, 0, 0, 0, 1] == -ext_rec[0, 0, 0, 0, 2]
+    assert ext_rec[0, 0, 0, 0, 3] == -ext_rec[0, 0, 0, 0, 4]
+    assert ext_rec[0, 0, 0, 0, 5] < ext_rec[0, 0, 0, 0, 4]
+
     # 4. Confirm demo decode hashes and audit_nmrl() remain 100% bit-exact
     verify_demo_decode_hashes()
 
@@ -1436,5 +1508,7 @@ def test_nmr2_progressive_klt_flag_0x20_zero_drift_truncation_live_and_audit():
     final_rec, final_hdr, _ = unpack_nmrl(final_nmrl)
     assert (final_hdr.flags & NMR2_FLAG_PROGRESSIVE_KLT) != 0
     assert np.array_equal(np.concatenate(live_full_chunks, axis=2), final_rec)
+
+
 
 

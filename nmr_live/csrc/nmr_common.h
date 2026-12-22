@@ -51,8 +51,10 @@
 #if defined(__AVX2__)
 #if defined(__FMA__)
 #define MC_FMADD_PS(a, b, c) _mm256_fmadd_ps((a), (b), (c))
+#define MC_FMADD_PS128(a, b, c) _mm_fmadd_ps((a), (b), (c))
 #else
 #define MC_FMADD_PS(a, b, c) _mm256_add_ps(_mm256_mul_ps((a), (b)), (c))
+#define MC_FMADD_PS128(a, b, c) _mm_add_ps(_mm_mul_ps((a), (b)), (c))
 #endif
 #elif defined(__ARM_NEON)
 #if defined(__ARM_FEATURE_FMA) || defined(__aarch64__)
