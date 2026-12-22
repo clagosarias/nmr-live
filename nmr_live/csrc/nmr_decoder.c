@@ -11,6 +11,8 @@
 
 #define NMR2_FLAG_QUARTERPEL_MV 0x04u
 #define NMR2_FLAG_OBMC 0x10u
+#define NMR2_FLAG_CHANNEL_SKIP 0x40u
+#define NMR2_FLAGS_SUPPORTED_MASK 0x5Fu
 
 #define NMR2_TAG_I 0x00u
 #define NMR2_TAG_P 0x01u
@@ -312,7 +314,7 @@ NMR_API nmr_decoder_t *nmr_decoder_init(const uint8_t *buf, int32_t len) {
     const int32_t flags = (int32_t)buf[6];
     const int32_t channels = (int32_t)buf[7];
     if (version != NMR_VERSION_V2 || quality < 1 || quality > 5 ||
-        flags > 31 || channels <= 0 || channels > 32) {
+        ((uint32_t)flags & ~NMR2_FLAGS_SUPPORTED_MASK) != 0u || channels <= 0 || channels > 32) {
         return NULL;
     }
 
@@ -416,7 +418,7 @@ NMR_API nmr_decoder_t *nmr_decoder_init_live(const uint8_t *buf, int32_t len) {
     const int32_t channels = (int32_t)buf[2];
     const int32_t flags = (int32_t)buf[3];
     if (version != NMR_VERSION_V2 || quality < 1 || quality > 5 ||
-        flags > 31 || channels <= 0 || channels > 32) {
+        ((uint32_t)flags & ~NMR2_FLAGS_SUPPORTED_MASK) != 0u || channels <= 0 || channels > 32) {
         return NULL;
     }
 

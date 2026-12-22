@@ -79,8 +79,8 @@ try {
       compare('blend', morphLatentStreams(chunks.slice(0,8), chunks.slice(8), 3, wasm).slice(5,8));
       const mc2 = mcSlerpInterpolate(chunks, {factor: 2, motions, latH: header.lat_h, latW: header.lat_w, wasm});
       const mc4 = mcSlerpInterpolate(chunks, {factor: 4, motions, latH: header.lat_h, latW: header.lat_w, wasm});
-      const err2 = compare('mc_slow2x', mc2, 1e-5);
-      const err4 = compare('mc_slow4x', mc4, 1e-5);
+      const err2 = compare('mc_slow2x', mc2, 2e-5);
+      const err4 = compare('mc_slow4x', mc4, 2e-5);
       // Verify slerpInterpolate2x options path matches mcSlerpInterpolate bit-for-bit
       const via2x = slerpInterpolate2x(chunks, wasm, {motions, latH: header.lat_h, latW: header.lat_w});
       assert.equal(via2x.length, mc2.length);

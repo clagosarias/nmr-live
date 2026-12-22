@@ -60,6 +60,7 @@ All multi-byte fields use big-endian network order unless marked `<f4` (little-e
      - `0x04` (`NMR2_FLAG_QUARTERPEL_MV`): Motion vectors use quarter-pel precision (`subpel_scale=4`; unset implies legacy half-pel `subpel_scale=2`).
      - `0x08` (`NMR2_FLAG_ADAPTIVE_KLT`): Stream contains one or more adaptive mid-stream KLT refresh chunks (`0x06` or `0x07`).
      - `0x10` (`NMR2_FLAG_OBMC`): Decoder applies two-pass `2px` OBMC boundary blending on motion-compensated P-chunks.
+     - `0x40` (`NMR2_FLAG_CHANNEL_SKIP`): Stream contains one or more P-chunks carrying rANS v3 Channel-Block Skip (`V3_FLAG_CHANNEL_SKIP = 0x02`, cross-channel spatial CBF context and upper-KLT block skip mask).
 2. **UTF-8 Prompt & Compact JSON Metadata** (`prompt_len + meta_len` bytes).
 3. **Transform Tables:** `means` (`C × <f4`), `scales/ch_w` (`C × <f4`), `klt_u` (`C×C × <f4`) = `1152 B` for `C=16`.
 4. **O(1) Chunk Seek Table:** `n_chunks × uint32` payload lengths.

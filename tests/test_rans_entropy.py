@@ -536,7 +536,7 @@ def test_rans_v2_dc_dpcm_2d_flag_and_p_chunk_codec():
             l_mv8, l_sf, l_sub, _ = hdr_st.unpack_from(chunk, 2)
             rans_payload = chunk[2 + hdr_st.size + l_mv8 + l_sf + l_sub :]
             if rans_payload[0] != 0:
-                assert rans_payload[0] == 0x03 and rans_payload[1] == 0x01
+                assert rans_payload[0] == 0x03 and rans_payload[1] in (0x01, 0x03)
                 p_checked += 1
     assert p_checked > 0
     z_rec, _, _ = unpack_nmrl(pkt)
@@ -928,9 +928,11 @@ def test_rans_v3_derive_band_alphas_exact_parity_and_demo_roundtrip():
                 is_intra, rans_coeff = _split_chunk_rans(chunk_bytes, c)
                 if rans_coeff != b"\x00":
                     assert rans_coeff[0] == RANS_V3_TAG
-                    # I-chunk uses dc_dpcm=0; P-chunk uses dc_dpcm=1
-                    expected_flag = 0x00 if is_intra else 0x01
-                    assert rans_coeff[1] == expected_flag
+                    # I-chunk uses dc_dpcm=0; P-chunk uses dc_dpcm=1 (optionally with 0x02 Channel-Block Skip)
+                    if is_intra:
+                        assert rans_coeff[1] == 0x00
+                    else:
+                        assert rans_coeff[1] in (0x01, 0x03)
 
                 q_blocks = decode_dct_blocks_rans(rans_coeff, c, bh, bw)
                 # Verify 100% bit-exact re-encode round-trip for both dc_dpcm modes
@@ -950,6 +952,58 @@ def test_rans_v3_derive_band_alphas_exact_parity_and_demo_roundtrip():
 
     assert max_alpha_q_diff == 0
     assert total_chunks_checked == 106 * 3
+
+
+def test_rans_v3_channel_skip_roundtrip_upper_mask_and_validation():
+    from nmr_live.rans import (
+        RANS_V3_FLAG_CHANNEL_SKIP,
+        RANS_V3_FLAG_DC_DPCM,
+        RANS_V3_TAG,
+        decode_dct_blocks_rans,
+        derive_rans_band_alphas,
+        encode_dct_blocks_rans,
+    )
+
+    rng = np.random.default_rng(202621)
+
+    # 1. Sparse upper-KLT block grid (triggers has_upper_skip=1 on ch 6..15)
+    c, bh, bw = 16, 6, 8
+    q_sparse = np.zeros((c, bh, bw, 8, 8), dtype=np.int16)
+    q_sparse[:6, :, :, 0, 0] = rng.integers(-3, 4, size=(6, bh, bw), dtype=np.int16)
+    q_sparse[:6, :, :, 0, 1] = rng.integers(-2, 3, size=(6, bh, bw), dtype=np.int16)
+    # Upper KLT channels active only in top-left 2x2 spatial quadrant (75% spatial skip)
+    q_sparse[6:, :2, :2, 0, 0] = rng.integers(-2, 3, size=(10, 2, 2), dtype=np.int16)
+    q_sparse[6:, :2, :2, 1, 0] = rng.integers(-2, 3, size=(10, 2, 2), dtype=np.int16)
+
+    p_base = encode_dct_blocks_rans(q_sparse, version=3, dc_dpcm=True, channel_skip=False)
+    p_auto = encode_dct_blocks_rans(q_sparse, version=3, dc_dpcm=True, channel_skip=True)
+    p_force = encode_dct_blocks_rans(q_sparse, version=3, dc_dpcm=True, force_channel_skip=True)
+    assert p_base[0] == RANS_V3_TAG and p_base[1] == RANS_V3_FLAG_DC_DPCM
+    assert p_force[0] == RANS_V3_TAG and p_force[1] == (RANS_V3_FLAG_DC_DPCM | RANS_V3_FLAG_CHANNEL_SKIP)
+    assert len(p_auto) <= len(p_base)
+    assert len(p_force) < len(p_base), f"Expected upper-KLT skip to save bytes: {len(p_force)} vs {len(p_base)}"
+    assert np.array_equal(decode_dct_blocks_rans(p_auto, c, bh, bw), q_sparse)
+    assert np.array_equal(decode_dct_blocks_rans(p_force, c, bh, bw), q_sparse)
+    assert np.array_equal(derive_rans_band_alphas(decode_dct_blocks_rans(p_force, c, bh, bw)), derive_rans_band_alphas(q_sparse))
+
+    # 2. Dense blocks (has_upper_skip=0 path) + channels > 16 and channels < 8
+    for ch_n in (4, 16, 20):
+        q_dense = rng.integers(-2, 3, size=(ch_n, 4, 5, 8, 8), dtype=np.int16)
+        pf = encode_dct_blocks_rans(q_dense, version=3, dc_dpcm=True, force_channel_skip=True)
+        assert pf[0] == RANS_V3_TAG and pf[1] == (RANS_V3_FLAG_DC_DPCM | RANS_V3_FLAG_CHANNEL_SKIP)
+        assert np.array_equal(decode_dct_blocks_rans(pf, ch_n, 4, 5), q_dense)
+        pa = encode_dct_blocks_rans(q_dense, version=3, dc_dpcm=True, channel_skip=True)
+        pb = encode_dct_blocks_rans(q_dense, version=3, dc_dpcm=True, channel_skip=False)
+        assert len(pa) <= len(pb)
+        assert np.array_equal(decode_dct_blocks_rans(pa, ch_n, 4, 5), q_dense)
+
+    # 3. Reject V3_FLAG_CHANNEL_SKIP without V3_FLAG_DC_DPCM (0x02) and truncated payloads
+    bad_flags = bytearray(p_force)
+    bad_flags[1] = RANS_V3_FLAG_CHANNEL_SKIP
+    with pytest.raises(ValueError, match="Corrupt"):
+        decode_dct_blocks_rans(bytes(bad_flags), c, bh, bw)
+    with pytest.raises(ValueError, match="Corrupt"):
+        decode_dct_blocks_rans(p_force[:-1], c, bh, bw)
 
 
 def test_rans_v3_random_chunk_seek_and_legacy_demo_decode():

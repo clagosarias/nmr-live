@@ -163,6 +163,7 @@ def _encode_v2_p_chunk(
     *,
     step_mult: float = 1.0,
     chunk_tag: int = _V2_TAG_P_V2,
+    channel_skip: bool = True,
 ) -> tuple[bytes, np.ndarray, float]:
     """Encode a motion-compensated NMR2 compact P-chunk (0x03 or 0x05 key-P) and return ``(blob, z_hat_cur, res_energy)``."""
     qp_flag = _p_v2_qp_flag(chunk_tag, step_mult)
@@ -207,8 +208,9 @@ def _encode_v2_p_chunk(
         step_t,
         is_i_chunk=False,
         lam=lam_rdoq,
+        channel_skip=channel_skip,
     )
-    rans_coeff = encode_dct_blocks_rans(q, version=3, dc_dpcm=True)
+    rans_coeff = encode_dct_blocks_rans(q, version=3, dc_dpcm=True, channel_skip=channel_skip)
     alphas = derive_rans_band_alphas(q)
     rec_blks = _dequantize_v2_blocks(q, step_t, alphas, is_i_chunk=False)
     z_hat_cur = pred + idct8_mlx(rec_blks, hw)
@@ -241,12 +243,13 @@ def _encode_v2_chunk(
     is_i: bool,
     same_qp_i: bool = False,
     fine_midstream_i: bool = False,
+    channel_skip: bool = True,
 ) -> tuple[bytes, np.ndarray]:
     """Encode a single KLT-domain NMR2 chunk (0x00 I, 0x02 same-QP I, 0x04 fine midstream I, or 0x03 P)."""
     use_intra = is_i or same_qp_i or fine_midstream_i
     if not use_intra:
         assert z_hat_prev is not None
-        p_blob, z_hat_cur, _ = _encode_v2_p_chunk(cur_klt, z_hat_prev, base_step)
+        p_blob, z_hat_cur, _ = _encode_v2_p_chunk(cur_klt, z_hat_prev, base_step, channel_skip=channel_skip)
         return p_blob, z_hat_cur
 
     if fine_midstream_i:
@@ -295,6 +298,7 @@ def _encode_v2_chunk_adaptive(
     is_key_p: bool = False,
     step_mult: float | None = None,
     energy_ratio_thresh: float = _V2_MIDSTREAM_INTRA_ENERGY_RATIO,
+    channel_skip: bool = True,
 ) -> tuple[bytes, np.ndarray]:
     """Encode chunk 0 as 0x02 (base_step), periodic refresh chunks as 0x05, non-key-P cuts as 0x02 (1.0x base_step), and key-P-interval cuts as 0x04 (0.75x base_step); decoder retains 0x00 for legacy streams."""
     if is_first:
@@ -310,6 +314,7 @@ def _encode_v2_chunk_adaptive(
         base_step,
         step_mult=step_mult,
         chunk_tag=p_tag,
+        channel_skip=channel_skip,
     )
     cur_energy = sum_sq_f32_c(cur_klt)
     if cur_energy > 0.0 and res_energy > energy_ratio_thresh * cur_energy:
@@ -442,6 +447,7 @@ def _pack_nmrl_v2(
     quality: int,
     prompt: str,
     metadata: dict[str, Any] | None,
+    channel_skip: bool = True,
 ) -> bytes:
     _, channels, n_chunks, lat_h, lat_w = arr.shape
     rgb_w, rgb_h = int(rgb_size[0]), int(rgb_size[1])
@@ -471,6 +477,7 @@ def _pack_nmrl_v2(
             is_first=is_first,
             is_key_p=is_key_p,
             step_mult=step_mult,
+            channel_skip=channel_skip,
         )
         z_hat_prev = z_hat_cur
         chunk_blobs.append(blob)
@@ -510,6 +517,7 @@ def pack_nmrl(
     metadata: dict[str, Any] | None = None,
     zstd_level: int = 6,
     version: int = NMR_VERSION_V2,
+    channel_skip: bool = True,
 ) -> bytes:
     """Pack Wan2.1 latents ``[1, C, T, H, W]`` or ``[C, T, H, W]`` into seekable NMR1/NMR2 bytes."""
     if quality not in QUALITY_TIERS:
@@ -542,6 +550,7 @@ def pack_nmrl(
             quality=quality,
             prompt=prompt,
             metadata=metadata,
+            channel_skip=channel_skip,
         )
     raise ValueError(f"Unsupported NMR version: {version}")
 

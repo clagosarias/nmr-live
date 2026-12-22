@@ -20,6 +20,9 @@ NMR2_FLAG_COMPACT_MOTION = 0x02
 NMR2_FLAG_QUARTERPEL_MV = 0x04
 NMR2_FLAG_ADAPTIVE_KLT = 0x08
 NMR2_FLAG_OBMC = 0x10
+NMR2_FLAG_CHANNEL_SKIP = 0x40
+_NMR2_RANS_V3_TAG = 0x03
+_NMR2_V3_FLAG_CHANNEL_SKIP = 0x02
 _HEADER_STRUCT = struct.Struct(">4sBBBBHHHHHHHHHI")
 
 # (q_step, deadzone_ratio) per quality tier Q1..Q5 for NMR1
@@ -152,6 +155,26 @@ class NmrlHeader:
         }
 
 
+def _chunk_uses_v3_channel_skip(chunk: bytes, channels: int) -> bool:
+    """Return True if a compact NMR2 P-chunk carries rANS v3 Channel-Block Skip (flag 0x02)."""
+    if not chunk or chunk[0] not in _V2_COMPACT_P_TAGS:
+        return False
+    off = 1 + ((channels * 4 + channels * channels * 4) if chunk[0] == _V2_TAG_KLT_REFRESH_P else 0)
+    if off >= len(chunk):
+        return False
+    p_flags = chunk[off]
+    hdr_struct = _P_CHUNK_HDR if (p_flags & _P_V2_FLAG_LONG_LEN) else _P_V2_CHUNK_HDR_COMPACT
+    if off + 1 + hdr_struct.size > len(chunk):
+        return False
+    l_mv8, l_sf, l_sub, _ = hdr_struct.unpack_from(chunk, off + 1)
+    rans_off = off + 1 + hdr_struct.size + l_mv8 + l_sf + l_sub
+    return (
+        rans_off + 1 < len(chunk)
+        and chunk[rans_off] == _NMR2_RANS_V3_TAG
+        and (chunk[rans_off + 1] & _NMR2_V3_FLAG_CHANNEL_SKIP) != 0
+    )
+
+
 def _assemble_nmr2_container(
     *,
     quality: int,
@@ -179,6 +202,8 @@ def _assemble_nmr2_container(
         flags |= NMR2_FLAG_COMPACT_MOTION | NMR2_FLAG_QUARTERPEL_MV | NMR2_FLAG_OBMC
     if any(b and b[0] in _V2_KLT_REFRESH_TAGS for b in chunk_blobs):
         flags |= NMR2_FLAG_ADAPTIVE_KLT
+    if any(_chunk_uses_v3_channel_skip(b, channels) for b in chunk_blobs):
+        flags |= NMR2_FLAG_CHANNEL_SKIP
     prompt_bytes = prompt.encode("utf-8")
     meta_bytes = json.dumps(metadata or {}, separators=(",", ":"), sort_keys=True).encode("utf-8")
     header_bytes = _HEADER_STRUCT.pack(
