@@ -133,7 +133,7 @@ Two challenges stand in the way. Generation needs to keep pace with playback, an
 
 ## Verification
 
-Run the 191-test suite and compare CPU codec performance with the checked-in baseline.
+Run the 195-test suite and compare CPU codec performance with the checked-in baseline.
 
 ```bash
 pytest -q

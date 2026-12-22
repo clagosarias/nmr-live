@@ -250,3 +250,21 @@ Because `MC`, `8x8 DCT/IDCT`, quantization, RDOQ, and Laplace MMSE dequantizatio
 
 - `audit_nmrl(data)` partitions `len(data)` into `{header, metadata, scales, chunk_index, i_chunk, p_chunks}` with `sum == len(data)`.
 - `audit_nmrl_tiers(data)` partitions `len(data)` into `{header, metadata, scales, chunk_index, motion_and_headers, tier0_base, tier1_mid, tier2_detail}` with `sum == len(data)`.
+
+---
+
+## 9. Live WebTransport / Media over QUIC (NMR-MoQ v1) Mapping
+
+When streaming `NMR2.5` Progressive KLT chunks over WebTransport / HTTP/3 (`nmr_live/_transport_moq.py`, `web/src/transport_moq.js`), each chunk is split zero-copy across prioritized QUIC unidirectional object streams with zero header rewriting:
+
+| Track ID | Name | Priority (`urgency`) | Delivery Policy | Payload |
+|---:|---|---:|---|---|
+| `0x00` | `MOQ_TRACK_CONTROL` | `0` (highest) | Reliable | `INIT` (live-init packet), `BLOCK_META` JSON, `DONE`, `ERROR`, `STEER_ACK` |
+| `0x01` | `MOQ_TRACK_TIER0_BASE` | `1` (high) | Reliable | Chunk prefix through Tier 0 (`chunk[:rans_off + prog_hdr_len + tier_len[0]]`), directly decodable as Tier 0 |
+| `0x02` | `MOQ_TRACK_TIER1_MID` | `2` (medium) | Droppable (deadline) | Raw Tier 1 bytes (`tier_len[1]` bytes) |
+| `0x03` | `MOQ_TRACK_TIER2_DETAIL` | `3` (low) | Droppable (deadline) | Raw Tier 2 bytes (`tier_len[2]` bytes) |
+
+- **Object Header (`16 bytes`, `>BBHIII`):** `version (=0x10)`, `track_id`, `subtype_or_flags` (bit `0` = progressive), `group_id` (`block_idx`), `object_id` (global `chunk_idx`), `payload_len`.
+- **Client → Server Steering Datagram (`16 bytes` `>BBHIQ` + UTF-8 JSON body):** `version (=0x10)`, `msg_type` (`0x10` prompt steer, `0x11` camera/action, `0x12` tier cap, `0x13` ping), `reserved (=0)`, monotonic `seq` (latest-wins dedup), `client_ts_us`.
+- **Contiguous Prefix Reassembly:** Clients concatenate contiguous arrived prefixes (`T0`, `T0+T1`, or `T0+T1+T2`) and discard orphaned `T2` payloads when `T1` is lost, passing the resulting bytes directly into `nmr_decoder_decode_chunk_tier` with zero header rewriting.
+

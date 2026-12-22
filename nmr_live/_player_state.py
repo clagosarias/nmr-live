@@ -93,6 +93,7 @@ class _RuntimeState:
         live_event_max_blocks: int = DEFAULT_LIVE_EVENT_MAX_BLOCKS,
         live_event_max_bytes: int = DEFAULT_LIVE_EVENT_MAX_BYTES,
         live_block_yield_s: float = DEFAULT_LIVE_BLOCK_YIELD_S,
+        moq_server: Any | None = None,
     ) -> None:
         create_decoder = _player_attr("create_mlx_decoder", create_mlx_decoder)
         self.stream_dir = target if target.is_dir() else target.parent
@@ -131,12 +132,15 @@ class _RuntimeState:
         self._live_subscribers: dict[int, int] = {}
         self._live_next_sub_id: int = 0
         self._live_session_id: int = 0
+        self.moq_server: Any | None = moq_server
         self.live_state: dict[str, Any] = {
             "active": False,
             "status": "idle",
             "prompt": "",
             "pending_prompt": None,
             "pending_transition_blocks": 2,
+            "pending_action": None,
+            "client_max_tier": 2,
             "stop_requested": False,
             "blocks_done": 0,
             "total_wire_bytes": 0,
@@ -683,8 +687,10 @@ class _RuntimeState:
         skip_clean_kv_pass: bool = True,
         decoder_name: str | None = None,
         enhance: str = DEFAULT_ENHANCER,
+        progressive: bool = False,
     ) -> dict[str, Any]:
         q_val = _clamp_quality(quality, 3)
+        use_progressive = bool(progressive or (self.moq_server is not None and self.moq_server.running))
         with self.live_cond:
             if self.live_state["active"]:
                 return {"error": "A live stream is already running"}
@@ -700,6 +706,9 @@ class _RuntimeState:
                 "prompt": prompt,
                 "pending_prompt": None,
                 "pending_transition_blocks": 2,
+                "pending_action": None,
+                "client_max_tier": 2,
+                "progressive": use_progressive,
                 "stop_requested": False,
                 "blocks_done": 0,
                 "total_wire_bytes": 0,
@@ -711,6 +720,11 @@ class _RuntimeState:
             }
 
         def worker() -> None:
+            from nmr_live._transport_moq import (
+                MOQ_CTRL_BLOCK_META,
+                MOQ_CTRL_DONE,
+                MOQ_CTRL_ERROR,
+            )
             from nmr_live.causal_wan_mlx import CausalWanMlxStreamer
 
             np_mod = _player_attr("np", np)
@@ -718,6 +732,7 @@ class _RuntimeState:
             steers_log: dict[str, str] = {}
             lat_blocks: list[np.ndarray] = []
             live_dec_state: Any = None
+            moq_chunk_seq = 0
             try:
                 packer = Nmr2LivePacker(
                     rgb_size=(width, height),
@@ -726,6 +741,7 @@ class _RuntimeState:
                     quality=q_val,
                     prompt=prompt,
                     metadata={"source": "self_forcing_mlx_int8_live"},
+                    progressive=use_progressive,
                 )
                 _, dec = self.get_decoder(decoder_name)
                 enh_key, active_enh = self.get_enhancer(enhance)
@@ -772,8 +788,10 @@ class _RuntimeState:
 
                     lat_blocks.append(z_blk)
                     blobs = packer.push_block(z_blk, force_klt_refresh=bool(steer_p))
+                    init_just_created = False
                     if init_bytes is None and blobs:
                         init_bytes = packer.stream_init_bytes()
+                        init_just_created = True
                     blk_wire = sum(len(b) for b in blobs)
                     total_wire += blk_wire
                     kbps_so_far = 8 * total_wire * 16 / (1000.0 * max(1, packer.n_rgb_frames))
@@ -797,6 +815,30 @@ class _RuntimeState:
                         "frame_bytes": frame_blobs,
                         "nmrl_chunks": list(blobs),
                     }
+                    if self.moq_server is not None and self.moq_server.running:
+                        if init_just_created and init_bytes is not None:
+                            self.moq_server.publish_init(init_bytes)
+                        block_meta = {
+                            k: v
+                            for k, v in ev.items()
+                            if k not in ("frame_bytes", "nmrl_chunks", "mime")
+                        }
+                        block_meta["chunk_count"] = len(blobs)
+                        block_meta["first_object_id"] = moq_chunk_seq
+                        self.moq_server.publish_control(
+                            MOQ_CTRL_BLOCK_META,
+                            block_meta,
+                            group_id=int(info["block_idx"]),
+                            object_id=moq_chunk_seq,
+                        )
+                        for b in blobs:
+                            self.moq_server.publish_chunk(
+                                b,
+                                group_id=int(info["block_idx"]),
+                                object_id=moq_chunk_seq,
+                                channels=packer.channels,
+                            )
+                            moq_chunk_seq += 1
                     with self.live_cond:
                         if init_bytes is not None and self.live_state.get("nmrl_init_bytes") is None:
                             self.live_state["nmrl_init_bytes"] = init_bytes
@@ -821,17 +863,20 @@ class _RuntimeState:
                 else:
                     lat_blocks.clear()
                 msg = f"Saved {out_name} ({len(pkt) / 1024.0:.1f} KB, {packer.n_rgb_frames} frames)"
+                done_ev = {"type": "done", "name": out_name, "bytes": len(pkt), "message": msg}
+                if self.moq_server is not None and self.moq_server.running:
+                    self.moq_server.publish_control(MOQ_CTRL_DONE, done_ev)
                 with self.live_cond:
                     self.live_state["active"] = False
                     self.live_state["status"] = "done"
                     self.live_state["message"] = msg
-                    self._append_live_event_locked(
-                        {"type": "done", "name": out_name, "bytes": len(pkt), "message": msg}
-                    )
+                    self._append_live_event_locked(done_ev)
                     self.live_cond.notify_all()
             except Exception as exc:
                 lat_blocks.clear()
                 err_msg = _safe_error_message(exc, "Live generation failed")
+                if self.moq_server is not None and self.moq_server.running:
+                    self.moq_server.publish_control(MOQ_CTRL_ERROR, {"type": "error", "error": err_msg})
                 with self.live_cond:
                     self.live_state["active"] = False
                     self.live_state["status"] = "error"
@@ -848,20 +893,72 @@ class _RuntimeState:
         threading.Thread(target=worker, daemon=True).start()
         return {"status": "running", "out_name": out_name}
 
-    def steer_live(self, prompt: str, *, transition_blocks: int = 2) -> dict[str, Any]:
+    def steer_live(
+        self,
+        prompt: str | None = None,
+        *,
+        transition_blocks: int = 2,
+        action: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         tb = max(1, min(4, int(transition_blocks)))
         with self.live_cond:
             if not self.live_state["active"]:
                 return {"error": "Start a live stream before applying a steer"}
-            self.live_state["pending_prompt"] = prompt
-            self.live_state["pending_transition_blocks"] = tb
-            self.live_state["message"] = f"Scene steer queued ({tb} blk): {prompt[:44]}"
-        return {
-            "status": "queued",
-            "prompt": prompt,
-            "transition_blocks": tb,
-            "message": f"Steer queued ({tb} blk): {prompt[:44]}",
+            if prompt is not None:
+                self.live_state["pending_prompt"] = prompt
+                self.live_state["pending_transition_blocks"] = tb
+                self.live_state["message"] = f"Scene steer queued ({tb} blk): {prompt[:44]}"
+            if action is not None:
+                self.live_state["pending_action"] = dict(action)
+        res: dict[str, Any] = {"status": "queued", "transition_blocks": tb}
+        if prompt is not None:
+            res["prompt"] = prompt
+            res["message"] = f"Steer queued ({tb} blk): {prompt[:44]}"
+        if action is not None:
+            res["action"] = dict(action)
+            res.setdefault("message", "Camera/action steer queued")
+        return res
+
+    def handle_moq_steer_datagram(self, dgram: Any) -> dict[str, Any]:
+        """Dispatch an incoming WebTransport/MoQ steering datagram onto live session state."""
+        from nmr_live._transport_moq import (
+            MOQ_DGRAM_CAMERA_ACTION,
+            MOQ_DGRAM_PING,
+            MOQ_DGRAM_PROMPT_STEER,
+            MOQ_DGRAM_TIER_CAP,
+        )
+
+        if dgram.msg_type == MOQ_DGRAM_PING:
+            return {"pong": True}
+        if dgram.msg_type == MOQ_DGRAM_PROMPT_STEER:
+            prompt = str(dgram.body.get("prompt", "")).strip()
+            if not prompt:
+                return {"error": "Empty prompt"}
+            tb = int(dgram.body.get("transition_blocks", 2))
+            return self.steer_live(prompt, transition_blocks=tb)
+        if dgram.msg_type == MOQ_DGRAM_CAMERA_ACTION:
+            return self.steer_live(action=dict(dgram.body))
+        if dgram.msg_type == MOQ_DGRAM_TIER_CAP:
+            raw_tier = int(dgram.body.get("max_tier", 2))
+            clamped = max(0, min(2, raw_tier))
+            with self.live_cond:
+                self.live_state["client_max_tier"] = clamped
+            return {"status": "ok", "max_tier": clamped}
+        return {"error": f"Unknown datagram type {dgram.msg_type}"}
+
+    def live_transport_info(self) -> dict[str, Any]:
+        """Return live transport capability metadata (WebTransport/MoQ + HTTP chunked fallback)."""
+        info: dict[str, Any] = {
+            "moq_available": False,
+            "moq_url": None,
+            "cert_hash_b64": None,
+            "http_nmrl_url": "/api/live/stream/nmrl",
+            "http_steer_url": "/api/live/steer",
+            "progressive_klt": True,
         }
+        if self.moq_server is not None:
+            info.update(self.moq_server.transport_info())
+        return info
 
     def stop_live(self) -> dict[str, Any]:
         with self.live_cond:

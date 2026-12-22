@@ -208,9 +208,21 @@ def serve_player(
     host: str = "127.0.0.1",
     port: int = 8765,
     default_decoder: str = DEFAULT_DECODER,
+    moq_port: int | None = None,
 ) -> None:
-    """Serve the NMR Live studio web player."""
+    """Serve the NMR Live studio web player (with optional WebTransport/MoQ live transport)."""
     state = _RuntimeState(Path(target).resolve(), default_decoder=default_decoder)
+    if moq_port is not None:
+        from nmr_live._transport_moq import MoqWebTransportServer, moq_quic_available
+
+        if moq_quic_available():
+            moq_srv = MoqWebTransportServer(
+                host=host,
+                port=int(moq_port),
+                on_steer=state.handle_moq_steer_datagram,
+            )
+            moq_srv.start()
+            state.moq_server = moq_srv
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
@@ -799,6 +811,13 @@ def serve_player(
                     self._send_json_error(_safe_error_message(exc, "Failed to read live status"), status=500)
                 return
 
+            if parsed.path == "/api/live/transport":
+                try:
+                    self._send_json(state.live_transport_info())
+                except Exception as exc:
+                    self._send_json_error(_safe_error_message(exc, "Failed to read live transport info"), status=500)
+                return
+
             if parsed.path in ("/api/live/stream", "/api/live/stream/bin", "/api/live/stream/nmrl"):
                 cursor, ok = self._parse_query_int(qs, "since", default=0, min_value=0)
                 if not ok or cursor is None:
@@ -857,6 +876,7 @@ def serve_player(
                         skip_clean_kv_pass=bool(body.get("skip_clean_kv_pass", True)),
                         decoder_name=body.get("decoder"),
                         enhance=str(body.get("enhance", DEFAULT_ENHANCER)),
+                        progressive=bool(body.get("progressive", False)),
                     )
                 except Exception as exc:
                     self._send_json_error(_safe_error_message(exc, "Failed to start live stream"), status=500)
@@ -865,14 +885,20 @@ def serve_player(
                 return
 
             if parsed.path == "/api/live/steer":
-                prompt = self._require_body_str(body, "prompt")
-                if prompt is None:
+                action = body.get("action")
+                if action is not None and not isinstance(action, dict):
+                    self._send_json_error("Field 'action' must be a JSON object", status=400)
                     return
+                prompt: str | None = None
+                if body.get("prompt") is not None or action is None:
+                    prompt = self._require_body_str(body, "prompt")
+                    if prompt is None:
+                        return
                 transition_blocks, ok = self._parse_body_int(body, "transition_blocks", 2, min_value=1)
                 if not ok or transition_blocks is None:
                     return
                 try:
-                    res = state.steer_live(prompt, transition_blocks=transition_blocks)
+                    res = state.steer_live(prompt, transition_blocks=transition_blocks, action=action)
                 except Exception as exc:
                     self._send_json_error(_safe_error_message(exc, "Failed to steer live stream"), status=500)
                     return
@@ -991,4 +1017,6 @@ def serve_player(
     except KeyboardInterrupt:
         pass
     finally:
+        if state.moq_server is not None:
+            state.moq_server.stop()
         server.server_close()
