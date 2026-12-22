@@ -1,0 +1,19 @@
+\begin{table}[t]
+\centering
+\caption{Browser WebGPU \texttt{LightTAE v2} INT8 performance on Apple M4 Metal-3 ($832{\times}480$, 4-frame chunks).}
+\label{tab:webgpu-m4}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrrl}
+\toprule
+Mode / Path & Median (ms) & FPS & Active GPU (ms) & Staging (MB) & Parity vs. f16 \\
+\midrule
+f16 (Default) & 129.81 & 30.8 & 128.91 & 12.78 & Reference ($\infty$ dB) \\
+subgroups & 131.62 & 30.4 & 130.22 & 12.78 & Bit-exact ($\max\Delta=0$) \\
+dot4 (Dawn polyfill) & 185.27 & 21.6 & 183.63 & 12.78 & 55.66 dB \\
+\midrule
+Desktop Direct 1$\times$ & 129.45 & 30.9 & 0.025/frame & 6.39 & Bit-exact ($\max\Delta=0$) \\
+Desktop Direct 2$\times$ HD & 130.49 & 30.7 & 1.196/frame & 6.39 & Bicubic + CAS \\
+Phone Mode Direct & 133.24 & 30.0 & --- & 1.60 & 16\,MiB LRU budget \\
+\bottomrule
+\end{tabular}}
+\end{table}

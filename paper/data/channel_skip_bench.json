@@ -1,0 +1,652 @@
+{
+  "mean_bd_rate_pct": -0.0151,
+  "mean_bd_psnr_db": 0.0012,
+  "summary_tiers": {
+    "Q1": {
+      "base_kbps": 123.45,
+      "skip_kbps": 123.4,
+      "delta_kbps_pct": -0.038,
+      "base_psnr_db": 33.161,
+      "skip_psnr_db": 33.161,
+      "base_pack_ms": 63.58,
+      "skip_pack_ms": 66.83,
+      "base_unpack_ms": 6.32,
+      "skip_unpack_ms": 6.27,
+      "clips_with_0x40": 6,
+      "p_v3_skip": 32,
+      "p_total": 99
+    },
+    "Q3": {
+      "base_kbps": 405.47,
+      "skip_kbps": 405.41,
+      "delta_kbps_pct": -0.014,
+      "base_psnr_db": 39.542,
+      "skip_psnr_db": 39.542,
+      "base_pack_ms": 80.35,
+      "skip_pack_ms": 85.35,
+      "base_unpack_ms": 11.23,
+      "skip_unpack_ms": 11.09,
+      "clips_with_0x40": 5,
+      "p_v3_skip": 32,
+      "p_total": 99
+    },
+    "Q5": {
+      "base_kbps": 884.51,
+      "skip_kbps": 884.51,
+      "delta_kbps_pct": -0.0,
+      "base_psnr_db": 48.575,
+      "skip_psnr_db": 48.575,
+      "base_pack_ms": 104.45,
+      "skip_pack_ms": 104.5,
+      "base_unpack_ms": 18.25,
+      "skip_unpack_ms": 18.2,
+      "clips_with_0x40": 1,
+      "p_v3_skip": 2,
+      "p_total": 99
+    }
+  },
+  "clips": [
+    {
+      "name": "alpine_lake.nmrl",
+      "chunks": 17,
+      "bd_rate_pct": -0.0061,
+      "bd_psnr_db": 0.0004,
+      "tiers": {
+        "Q1": {
+          "base": {
+            "bytes": 43228,
+            "kbps": 79.806,
+            "psnr_db": 33.2278,
+            "ssim": 0.86658,
+            "pack_ms": 59.24,
+            "unpack_ms": 5.49,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 16
+          },
+          "skip": {
+            "bytes": 43221,
+            "kbps": 79.793,
+            "psnr_db": 33.2277,
+            "ssim": 0.86658,
+            "pack_ms": 61.24,
+            "unpack_ms": 5.24,
+            "flag_0x40": true,
+            "p_v3_skip": 1,
+            "p_total": 16
+          },
+          "delta_kbps_pct": -0.016,
+          "delta_psnr_db": -0.0001
+        },
+        "Q3": {
+          "base": {
+            "bytes": 184986,
+            "kbps": 341.513,
+            "psnr_db": 39.5508,
+            "ssim": 0.96734,
+            "pack_ms": 74.5,
+            "unpack_ms": 9.89,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 16
+          },
+          "skip": {
+            "bytes": 184973,
+            "kbps": 341.489,
+            "psnr_db": 39.5508,
+            "ssim": 0.96734,
+            "pack_ms": 81.16,
+            "unpack_ms": 9.77,
+            "flag_0x40": true,
+            "p_v3_skip": 4,
+            "p_total": 16
+          },
+          "delta_kbps_pct": -0.007,
+          "delta_psnr_db": 0.0
+        },
+        "Q5": {
+          "base": {
+            "bytes": 437958,
+            "kbps": 808.538,
+            "psnr_db": 48.6486,
+            "ssim": 0.99583,
+            "pack_ms": 98.86,
+            "unpack_ms": 17.07,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 16
+          },
+          "skip": {
+            "bytes": 437958,
+            "kbps": 808.538,
+            "psnr_db": 48.6486,
+            "ssim": 0.99583,
+            "pack_ms": 98.78,
+            "unpack_ms": 16.96,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 16
+          },
+          "delta_kbps_pct": 0.0,
+          "delta_psnr_db": 0.0
+        }
+      }
+    },
+    {
+      "name": "bioluminescent_waves.nmrl",
+      "chunks": 13,
+      "bd_rate_pct": 0.0,
+      "bd_psnr_db": 0.0001,
+      "tiers": {
+        "Q1": {
+          "base": {
+            "bytes": 72250,
+            "kbps": 188.735,
+            "psnr_db": 32.706,
+            "ssim": 0.8805,
+            "pack_ms": 49.3,
+            "unpack_ms": 5.5,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 12
+          },
+          "skip": {
+            "bytes": 72262,
+            "kbps": 188.766,
+            "psnr_db": 32.7068,
+            "ssim": 0.88054,
+            "pack_ms": 52.71,
+            "unpack_ms": 5.72,
+            "flag_0x40": true,
+            "p_v3_skip": 3,
+            "p_total": 12
+          },
+          "delta_kbps_pct": 0.016,
+          "delta_psnr_db": 0.0008
+        },
+        "Q3": {
+          "base": {
+            "bytes": 216190,
+            "kbps": 564.741,
+            "psnr_db": 39.3827,
+            "ssim": 0.97443,
+            "pack_ms": 65.02,
+            "unpack_ms": 10.12,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 12
+          },
+          "skip": {
+            "bytes": 216190,
+            "kbps": 564.741,
+            "psnr_db": 39.3827,
+            "ssim": 0.97443,
+            "pack_ms": 65.0,
+            "unpack_ms": 10.05,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 12
+          },
+          "delta_kbps_pct": 0.0,
+          "delta_psnr_db": 0.0
+        },
+        "Q5": {
+          "base": {
+            "bytes": 431014,
+            "kbps": 1125.914,
+            "psnr_db": 48.5576,
+            "ssim": 0.99689,
+            "pack_ms": 83.19,
+            "unpack_ms": 15.55,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 12
+          },
+          "skip": {
+            "bytes": 431014,
+            "kbps": 1125.914,
+            "psnr_db": 48.5576,
+            "ssim": 0.99689,
+            "pack_ms": 83.11,
+            "unpack_ms": 15.71,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 12
+          },
+          "delta_kbps_pct": 0.0,
+          "delta_psnr_db": 0.0
+        }
+      }
+    },
+    {
+      "name": "cafe_conversation.nmrl",
+      "chunks": 17,
+      "bd_rate_pct": -0.0194,
+      "bd_psnr_db": 0.0017,
+      "tiers": {
+        "Q1": {
+          "base": {
+            "bytes": 76813,
+            "kbps": 141.809,
+            "psnr_db": 32.7729,
+            "ssim": 0.91156,
+            "pack_ms": 61.99,
+            "unpack_ms": 6.41,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 16
+          },
+          "skip": {
+            "bytes": 76779,
+            "kbps": 141.746,
+            "psnr_db": 32.7729,
+            "ssim": 0.91156,
+            "pack_ms": 65.56,
+            "unpack_ms": 6.37,
+            "flag_0x40": true,
+            "p_v3_skip": 7,
+            "p_total": 16
+          },
+          "delta_kbps_pct": -0.044,
+          "delta_psnr_db": 0.0
+        },
+        "Q3": {
+          "base": {
+            "bytes": 235081,
+            "kbps": 433.996,
+            "psnr_db": 39.3347,
+            "ssim": 0.98015,
+            "pack_ms": 78.7,
+            "unpack_ms": 11.47,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 16
+          },
+          "skip": {
+            "bytes": 235030,
+            "kbps": 433.902,
+            "psnr_db": 39.3347,
+            "ssim": 0.98015,
+            "pack_ms": 83.76,
+            "unpack_ms": 11.27,
+            "flag_0x40": true,
+            "p_v3_skip": 7,
+            "p_total": 16
+          },
+          "delta_kbps_pct": -0.022,
+          "delta_psnr_db": 0.0
+        },
+        "Q5": {
+          "base": {
+            "bytes": 497321,
+            "kbps": 918.131,
+            "psnr_db": 48.4371,
+            "ssim": 0.9975,
+            "pack_ms": 102.29,
+            "unpack_ms": 18.44,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 16
+          },
+          "skip": {
+            "bytes": 497321,
+            "kbps": 918.131,
+            "psnr_db": 48.4371,
+            "ssim": 0.9975,
+            "pack_ms": 102.07,
+            "unpack_ms": 18.44,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 16
+          },
+          "delta_kbps_pct": 0.0,
+          "delta_psnr_db": 0.0
+        }
+      }
+    },
+    {
+      "name": "golden_retriever_meadow.nmrl",
+      "chunks": 17,
+      "bd_rate_pct": -0.0499,
+      "bd_psnr_db": 0.0037,
+      "tiers": {
+        "Q1": {
+          "base": {
+            "bytes": 55005,
+            "kbps": 101.548,
+            "psnr_db": 32.7427,
+            "ssim": 0.84093,
+            "pack_ms": 59.29,
+            "unpack_ms": 5.34,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 16
+          },
+          "skip": {
+            "bytes": 54906,
+            "kbps": 101.365,
+            "psnr_db": 32.7427,
+            "ssim": 0.84093,
+            "pack_ms": 61.94,
+            "unpack_ms": 5.4,
+            "flag_0x40": true,
+            "p_v3_skip": 14,
+            "p_total": 16
+          },
+          "delta_kbps_pct": -0.18,
+          "delta_psnr_db": 0.0
+        },
+        "Q3": {
+          "base": {
+            "bytes": 180686,
+            "kbps": 333.574,
+            "psnr_db": 39.1125,
+            "ssim": 0.96349,
+            "pack_ms": 72.17,
+            "unpack_ms": 9.34,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 16
+          },
+          "skip": {
+            "bytes": 180598,
+            "kbps": 333.412,
+            "psnr_db": 39.1125,
+            "ssim": 0.96349,
+            "pack_ms": 77.88,
+            "unpack_ms": 9.4,
+            "flag_0x40": true,
+            "p_v3_skip": 9,
+            "p_total": 16
+          },
+          "delta_kbps_pct": -0.049,
+          "delta_psnr_db": 0.0
+        },
+        "Q5": {
+          "base": {
+            "bytes": 415985,
+            "kbps": 767.972,
+            "psnr_db": 48.4718,
+            "ssim": 0.99578,
+            "pack_ms": 94.87,
+            "unpack_ms": 15.92,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 16
+          },
+          "skip": {
+            "bytes": 415978,
+            "kbps": 767.959,
+            "psnr_db": 48.4718,
+            "ssim": 0.99578,
+            "pack_ms": 95.88,
+            "unpack_ms": 15.88,
+            "flag_0x40": true,
+            "p_v3_skip": 2,
+            "p_total": 16
+          },
+          "delta_kbps_pct": -0.002,
+          "delta_psnr_db": 0.0
+        }
+      }
+    },
+    {
+      "name": "live_steered_demo.nmrl",
+      "chunks": 15,
+      "bd_rate_pct": -0.0064,
+      "bd_psnr_db": 0.0005,
+      "tiers": {
+        "Q1": {
+          "base": {
+            "bytes": 53134,
+            "kbps": 119.318,
+            "psnr_db": 34.1962,
+            "ssim": 0.89154,
+            "pack_ms": 53.24,
+            "unpack_ms": 5.32,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 13
+          },
+          "skip": {
+            "bytes": 53125,
+            "kbps": 119.298,
+            "psnr_db": 34.1961,
+            "ssim": 0.89152,
+            "pack_ms": 55.79,
+            "unpack_ms": 5.35,
+            "flag_0x40": true,
+            "p_v3_skip": 3,
+            "p_total": 13
+          },
+          "delta_kbps_pct": -0.017,
+          "delta_psnr_db": -0.0001
+        },
+        "Q3": {
+          "base": {
+            "bytes": 176309,
+            "kbps": 395.922,
+            "psnr_db": 40.1371,
+            "ssim": 0.96852,
+            "pack_ms": 69.54,
+            "unpack_ms": 9.89,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 13
+          },
+          "skip": {
+            "bytes": 176296,
+            "kbps": 395.893,
+            "psnr_db": 40.1371,
+            "ssim": 0.96852,
+            "pack_ms": 73.72,
+            "unpack_ms": 9.3,
+            "flag_0x40": true,
+            "p_v3_skip": 5,
+            "p_total": 13
+          },
+          "delta_kbps_pct": -0.007,
+          "delta_psnr_db": 0.0
+        },
+        "Q5": {
+          "base": {
+            "bytes": 399367,
+            "kbps": 896.824,
+            "psnr_db": 48.5135,
+            "ssim": 0.99503,
+            "pack_ms": 90.28,
+            "unpack_ms": 15.41,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 13
+          },
+          "skip": {
+            "bytes": 399367,
+            "kbps": 896.824,
+            "psnr_db": 48.5135,
+            "ssim": 0.99503,
+            "pack_ms": 90.13,
+            "unpack_ms": 15.45,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 13
+          },
+          "delta_kbps_pct": 0.0,
+          "delta_psnr_db": 0.0
+        }
+      }
+    },
+    {
+      "name": "morph_alpine_waves.nmrl",
+      "chunks": 27,
+      "bd_rate_pct": -0.0091,
+      "bd_psnr_db": 0.0007,
+      "tiers": {
+        "Q1": {
+          "base": {
+            "bytes": 95790,
+            "kbps": 109.474,
+            "psnr_db": 33.3217,
+            "ssim": 0.87904,
+            "pack_ms": 98.43,
+            "unpack_ms": 9.88,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 26
+          },
+          "skip": {
+            "bytes": 95760,
+            "kbps": 109.44,
+            "psnr_db": 33.3224,
+            "ssim": 0.87905,
+            "pack_ms": 103.77,
+            "unpack_ms": 9.56,
+            "flag_0x40": true,
+            "p_v3_skip": 4,
+            "p_total": 26
+          },
+          "delta_kbps_pct": -0.031,
+          "delta_psnr_db": 0.0007
+        },
+        "Q3": {
+          "base": {
+            "bytes": 317681,
+            "kbps": 363.064,
+            "psnr_db": 39.7333,
+            "ssim": 0.97156,
+            "pack_ms": 122.18,
+            "unpack_ms": 16.69,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 26
+          },
+          "skip": {
+            "bytes": 317660,
+            "kbps": 363.04,
+            "psnr_db": 39.7333,
+            "ssim": 0.97156,
+            "pack_ms": 130.57,
+            "unpack_ms": 16.73,
+            "flag_0x40": true,
+            "p_v3_skip": 7,
+            "p_total": 26
+          },
+          "delta_kbps_pct": -0.007,
+          "delta_psnr_db": 0.0
+        },
+        "Q5": {
+          "base": {
+            "bytes": 690971,
+            "kbps": 789.681,
+            "psnr_db": 48.8204,
+            "ssim": 0.99641,
+            "pack_ms": 157.22,
+            "unpack_ms": 27.08,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 26
+          },
+          "skip": {
+            "bytes": 690971,
+            "kbps": 789.681,
+            "psnr_db": 48.8204,
+            "ssim": 0.99641,
+            "pack_ms": 157.01,
+            "unpack_ms": 26.77,
+            "flag_0x40": false,
+            "p_v3_skip": 0,
+            "p_total": 26
+          },
+          "delta_kbps_pct": 0.0,
+          "delta_psnr_db": 0.0
+        }
+      }
+    }
+  ],
+  "semi_static": {
+    "name": "cafe_semi_static_75bg",
+    "chunks": 17,
+    "bd_rate_pct": -0.1723,
+    "bd_psnr_db": 0.0132,
+    "tiers": {
+      "Q1": {
+        "base": {
+          "bytes": 34352,
+          "kbps": 63.419,
+          "psnr_db": 33.885,
+          "ssim": 0.87655,
+          "pack_ms": 55.18,
+          "unpack_ms": 4.47,
+          "flag_0x40": false,
+          "p_v3_skip": 0,
+          "p_total": 16
+        },
+        "skip": {
+          "bytes": 34272,
+          "kbps": 63.271,
+          "psnr_db": 33.885,
+          "ssim": 0.87655,
+          "pack_ms": 57.33,
+          "unpack_ms": 4.44,
+          "flag_0x40": true,
+          "p_v3_skip": 13,
+          "p_total": 16
+        },
+        "delta_kbps_pct": -0.233,
+        "delta_psnr_db": 0.0
+      },
+      "Q3": {
+        "base": {
+          "bytes": 103472,
+          "kbps": 191.025,
+          "psnr_db": 39.5135,
+          "ssim": 0.96506,
+          "pack_ms": 62.79,
+          "unpack_ms": 6.55,
+          "flag_0x40": false,
+          "p_v3_skip": 0,
+          "p_total": 16
+        },
+        "skip": {
+          "bytes": 103275,
+          "kbps": 190.662,
+          "psnr_db": 39.5135,
+          "ssim": 0.96506,
+          "pack_ms": 66.99,
+          "unpack_ms": 6.4,
+          "flag_0x40": true,
+          "p_v3_skip": 16,
+          "p_total": 16
+        },
+        "delta_kbps_pct": -0.19,
+        "delta_psnr_db": 0.0
+      },
+      "Q5": {
+        "base": {
+          "bytes": 222017,
+          "kbps": 409.878,
+          "psnr_db": 47.8335,
+          "ssim": 0.99474,
+          "pack_ms": 75.42,
+          "unpack_ms": 9.67,
+          "flag_0x40": false,
+          "p_v3_skip": 0,
+          "p_total": 16
+        },
+        "skip": {
+          "bytes": 221812,
+          "kbps": 409.499,
+          "psnr_db": 47.8335,
+          "ssim": 0.99474,
+          "pack_ms": 81.44,
+          "unpack_ms": 9.69,
+          "flag_0x40": true,
+          "p_v3_skip": 16,
+          "p_total": 16
+        },
+        "delta_kbps_pct": -0.092,
+        "delta_psnr_db": 0.0
+      }
+    }
+  }
+}

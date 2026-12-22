@@ -1,0 +1,178 @@
+{
+  "mode": "dry-run",
+  "note": "Local verification run (non-CUDA). For paper Table 5 H100/L40S VRAM & Wan 3D-VAE numbers, run this exact script with --mode cuda on an NVIDIA GPU host.",
+  "host": {
+    "platform": "macOS-26.3-arm64-arm-64bit",
+    "machine": "arm64",
+    "python": "3.11.15",
+    "ffmpeg_encoders": [
+      "libvpx-vp9",
+      "libx264",
+      "libx265"
+    ]
+  },
+  "clips": [
+    {
+      "clip": "alpine_lake.nmrl",
+      "resolution": "832x480",
+      "fps": 15,
+      "nmr25": {
+        "quality": 3,
+        "progressive": true,
+        "n_chunks": 17,
+        "n_blocks": 6,
+        "n_rgb_frames": 65,
+        "wire_bytes": 187899,
+        "kbps_full": 346.89,
+        "kbps_tier0_base": 168.03,
+        "kbps_tier1_mid": 277.01,
+        "tier_bytes": {
+          "tier0_base": 86099,
+          "tier1_mid": 59028,
+          "tier2_detail": 37853,
+          "motion_and_headers": 3667
+        },
+        "pack_ms_mean_block": 18.22,
+        "pack_ms_p95_block": 19.98,
+        "pack_ms_total": 109.33,
+        "server_gpu_vram_mb": 0.0
+      },
+      "pixel_baseline": {
+        "decoder_backend": "mlx_lighttae_v2_local",
+        "vae_decode_ms_total": 3061.36,
+        "vae_decode_ms_per_block": 510.23,
+        "h264_webrtc": {
+          "available": true,
+          "codec": "libx264",
+          "target_kbps": 2000,
+          "wire_bytes": 1165947,
+          "kbps": 2152.52,
+          "total_encode_ms": 555.85,
+          "ms_per_frame": 8.552,
+          "ms_per_block_12f": 102.62
+        },
+        "h264_matched_bitrate": {
+          "available": true,
+          "codec": "libx264",
+          "target_kbps": 347,
+          "wire_bytes": 207666,
+          "kbps": 383.38,
+          "total_encode_ms": 302.54,
+          "ms_per_frame": 4.654,
+          "ms_per_block_12f": 55.85
+        },
+        "post_dit_ms_per_block": 612.85
+      },
+      "post_dit_latency_speedup": 33.64,
+      "bitrate_reduction_vs_webrtc_x": 6.21
+    },
+    {
+      "clip": "cafe_conversation.nmrl",
+      "resolution": "832x480",
+      "fps": 15,
+      "nmr25": {
+        "quality": 3,
+        "progressive": true,
+        "n_chunks": 17,
+        "n_blocks": 6,
+        "n_rgb_frames": 65,
+        "wire_bytes": 237804,
+        "kbps_full": 439.02,
+        "kbps_tier0_base": 218.92,
+        "kbps_tier1_mid": 349.28,
+        "tier_bytes": {
+          "tier0_base": 113780,
+          "tier1_mid": 70616,
+          "tier2_detail": 48609,
+          "motion_and_headers": 3547
+        },
+        "pack_ms_mean_block": 24.0,
+        "pack_ms_p95_block": 29.98,
+        "pack_ms_total": 144.03,
+        "server_gpu_vram_mb": 0.0
+      },
+      "pixel_baseline": {
+        "decoder_backend": "mlx_lighttae_v2_local",
+        "vae_decode_ms_total": 3056.93,
+        "vae_decode_ms_per_block": 509.49,
+        "h264_webrtc": {
+          "available": true,
+          "codec": "libx264",
+          "target_kbps": 2000,
+          "wire_bytes": 1198879,
+          "kbps": 2213.32,
+          "total_encode_ms": 374.26,
+          "ms_per_frame": 5.758,
+          "ms_per_block_12f": 69.1
+        },
+        "h264_matched_bitrate": {
+          "available": true,
+          "codec": "libx264",
+          "target_kbps": 439,
+          "wire_bytes": 270298,
+          "kbps": 499.01,
+          "total_encode_ms": 317.55,
+          "ms_per_frame": 4.885,
+          "ms_per_block_12f": 58.62
+        },
+        "post_dit_ms_per_block": 578.59
+      },
+      "post_dit_latency_speedup": 24.11,
+      "bitrate_reduction_vs_webrtc_x": 5.04
+    },
+    {
+      "clip": "golden_retriever_meadow.nmrl",
+      "resolution": "832x480",
+      "fps": 15,
+      "nmr25": {
+        "quality": 3,
+        "progressive": true,
+        "n_chunks": 17,
+        "n_blocks": 6,
+        "n_rgb_frames": 65,
+        "wire_bytes": 183477,
+        "kbps_full": 338.73,
+        "kbps_tier0_base": 162.61,
+        "kbps_tier1_mid": 268.01,
+        "tier_bytes": {
+          "tier0_base": 83526,
+          "tier1_mid": 57092,
+          "tier2_detail": 38303,
+          "motion_and_headers": 3304
+        },
+        "pack_ms_mean_block": 16.5,
+        "pack_ms_p95_block": 20.06,
+        "pack_ms_total": 99.02,
+        "server_gpu_vram_mb": 0.0
+      },
+      "pixel_baseline": {
+        "decoder_backend": "mlx_lighttae_v2_local",
+        "vae_decode_ms_total": 2955.54,
+        "vae_decode_ms_per_block": 492.59,
+        "h264_webrtc": {
+          "available": true,
+          "codec": "libx264",
+          "target_kbps": 2000,
+          "wire_bytes": 1201965,
+          "kbps": 2219.01,
+          "total_encode_ms": 393.51,
+          "ms_per_frame": 6.054,
+          "ms_per_block_12f": 72.65
+        },
+        "h264_matched_bitrate": {
+          "available": true,
+          "codec": "libx264",
+          "target_kbps": 339,
+          "wire_bytes": 204499,
+          "kbps": 377.54,
+          "total_encode_ms": 309.64,
+          "ms_per_frame": 4.764,
+          "ms_per_block_12f": 57.16
+        },
+        "post_dit_ms_per_block": 565.24
+      },
+      "post_dit_latency_speedup": 34.26,
+      "bitrate_reduction_vs_webrtc_x": 6.55
+    }
+  ]
+}

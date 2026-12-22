@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="320" viewBox="0 0 860 320" role="img" aria-label="Browser WebGPU LightTAE v2 INT8 Kernel Profile on Apple M4 Metal-3">
+<style>
+  text { font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Helvetica Neue', Arial, sans-serif; fill: #1F2937; }
+  .title { font-size: 14px; font-weight: 700; }
+  .subtitle { font-size: 11px; fill: #4B5563; }
+  .axis { font-size: 10.5px; fill: #374151; font-weight: 600; }
+  .tick { font-size: 9.5px; fill: #4B5563; }
+  .val { font-size: 9px; font-weight: 600; fill: #111827; }
+  .legend { font-size: 10px; fill: #1F2937; }
+  .badge { font-size: 9.5px; font-weight: 600; fill: #065F46; }
+</style>
+<rect x="0" y="0" width="860" height="320" fill="#FFFFFF" rx="6"/>
+<text x="24" y="26" class="title">Browser WebGPU LightTAE v2 INT8 Profile &amp; Accelerator Ablation (Apple M4 Metal-3, 832x480)</text>
+<text x="24" y="42" class="subtitle">Zero-copy direct texture presentation delivers 30.9 fps Desktop / 30.0 fps Phone (0.025 ms/frame 1x present, 50% staging reduction)</text>
+<rect x="110" y="72" width="560" height="175" fill="#F9FAFB" stroke="#E5E7EB"/>
+<line x1="110.0" y1="72" x2="110.0" y2="247" stroke="#E5E7EB" stroke-dasharray="3,3"/>
+<text x="110.0" y="263" text-anchor="middle" class="tick">0 ms</text>
+<line x1="222.0" y1="72" x2="222.0" y2="247" stroke="#E5E7EB" stroke-dasharray="3,3"/>
+<text x="222.0" y="263" text-anchor="middle" class="tick">40 ms</text>
+<line x1="334.0" y1="72" x2="334.0" y2="247" stroke="#E5E7EB" stroke-dasharray="3,3"/>
+<text x="334.0" y="263" text-anchor="middle" class="tick">80 ms</text>
+<line x1="446.0" y1="72" x2="446.0" y2="247" stroke="#E5E7EB" stroke-dasharray="3,3"/>
+<text x="446.0" y="263" text-anchor="middle" class="tick">120 ms</text>
+<line x1="558.0" y1="72" x2="558.0" y2="247" stroke="#E5E7EB" stroke-dasharray="3,3"/>
+<text x="558.0" y="263" text-anchor="middle" class="tick">160 ms</text>
+<line x1="670.0" y1="72" x2="670.0" y2="247" stroke="#E5E7EB" stroke-dasharray="3,3"/>
+<text x="670.0" y="263" text-anchor="middle" class="tick">200 ms</text>
+<text x="390.0" y="281" text-anchor="middle" class="axis">Active GPU Compute Time per 4-Frame Chunk (ms)</text>
+<text x="100" y="105.2" text-anchor="end" class="axis">f16 (Default)</text>
+<rect x="110.0" y="85.2" width="167.7" height="32" fill="#0072B2"/>
+<text x="193.9" y="104.7" text-anchor="middle" class="val" style="fill:#FFFFFF">59.9</text>
+<rect x="277.7" y="85.2" width="73.0" height="32" fill="#D55E00"/>
+<text x="314.2" y="104.7" text-anchor="middle" class="val" style="fill:#FFFFFF">26.1</text>
+<rect x="350.8" y="85.2" width="59.5" height="32" fill="#009E73"/>
+<text x="380.5" y="104.7" text-anchor="middle" class="val" style="fill:#FFFFFF">21.2</text>
+<rect x="410.2" y="85.2" width="49.2" height="32" fill="#E69F00"/>
+<text x="434.8" y="104.7" text-anchor="middle" class="val" style="fill:#FFFFFF">17.6</text>
+<rect x="459.4" y="85.2" width="11.6" height="32" fill="#CC79A7"/>
+<text x="476.9" y="105.2" class="val">129.8 ms (30.8 fps)</text>
+<text x="100" y="163.5" text-anchor="end" class="axis">subgroups</text>
+<rect x="110.0" y="143.5" width="169.4" height="32" fill="#0072B2"/>
+<text x="194.7" y="163.0" text-anchor="middle" class="val" style="fill:#FFFFFF">60.5</text>
+<rect x="279.4" y="143.5" width="72.3" height="32" fill="#D55E00"/>
+<text x="315.5" y="163.0" text-anchor="middle" class="val" style="fill:#FFFFFF">25.8</text>
+<rect x="351.7" y="143.5" width="57.6" height="32" fill="#009E73"/>
+<text x="380.5" y="163.0" text-anchor="middle" class="val" style="fill:#FFFFFF">20.6</text>
+<rect x="409.3" y="143.5" width="48.4" height="32" fill="#E69F00"/>
+<text x="433.5" y="163.0" text-anchor="middle" class="val" style="fill:#FFFFFF">17.3</text>
+<rect x="457.7" y="143.5" width="16.9" height="32" fill="#CC79A7"/>
+<text x="480.6" y="163.5" class="val">131.6 ms (30.4 fps)</text>
+<text x="100" y="221.8" text-anchor="end" class="axis">dot4 (polyfilled)</text>
+<rect x="110.0" y="201.8" width="168.6" height="32" fill="#0072B2"/>
+<text x="194.3" y="221.3" text-anchor="middle" class="val" style="fill:#FFFFFF">60.2</text>
+<rect x="278.6" y="201.8" width="226.8" height="32" fill="#D55E00"/>
+<text x="392.0" y="221.3" text-anchor="middle" class="val" style="fill:#FFFFFF">81.0</text>
+<rect x="505.4" y="201.8" width="60.4" height="32" fill="#009E73"/>
+<text x="535.6" y="221.3" text-anchor="middle" class="val" style="fill:#FFFFFF">21.6</text>
+<rect x="565.8" y="201.8" width="46.4" height="32" fill="#E69F00"/>
+<text x="589.0" y="221.3" text-anchor="middle" class="val" style="fill:#FFFFFF">16.6</text>
+<rect x="612.2" y="201.8" width="11.9" height="32" fill="#CC79A7"/>
+<text x="630.2" y="221.8" class="val">185.3 ms (21.6 fps)</text>
+<rect x="690" y="72" width="152" height="175" fill="#F9FAFB" stroke="#E5E7EB" rx="4"/>
+<text x="700" y="92" class="axis">GPU Kernel Passes</text>
+<rect x="700" y="99" width="12" height="12" fill="#0072B2" rx="2"/>
+<text x="718" y="109" class="legend">Winograd GEMM</text>
+<rect x="700" y="123" width="12" height="12" fill="#D55E00" rx="2"/>
+<text x="718" y="133" class="legend">Polyphase Conv</text>
+<rect x="700" y="147" width="12" height="12" fill="#009E73" rx="2"/>
+<text x="718" y="157" class="legend">Wino Input</text>
+<rect x="700" y="171" width="12" height="12" fill="#E69F00" rx="2"/>
+<text x="718" y="181" class="legend">Wino Output</text>
+<rect x="700" y="195" width="12" height="12" fill="#CC79A7" rx="2"/>
+<text x="718" y="205" class="legend">Final + Stem</text>
+</svg>

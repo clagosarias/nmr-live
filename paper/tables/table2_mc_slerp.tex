@@ -1,0 +1,15 @@
+\begin{table}[t]
+\centering
+\caption{Held-out odd-chunk temporal interpolation fidelity across 6 demos (0\,B wire overhead, 697\,B/P-chunk MV RAM = 0.167\% of latent RAM).}
+\label{tab:mc-slerp}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrrrr}
+\toprule
+Method & Latent PSNR & Edge PSNR & LightTAE RGB & LightVAE-Pro RGB & C99 (ms) & WASM (ms) \\
+\midrule
+LERP & 29.927 & 30.997 & 24.803 & 24.254 & 0.039 & 0.091 \\
+SLERP & 29.527 & 30.734 & 24.513 & 23.987 & 0.247 & 0.061 \\
+\textbf{MC-SLERP (Ours)} & 30.348 & 31.822 & 25.645 & 24.970 & 0.341 & 0.286 \\
+\bottomrule
+\end{tabular}}
+\end{table}
