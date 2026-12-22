@@ -13,36 +13,47 @@
 #define NMR_MAX_POOL_THREADS 16
 #define NMR_DEFAULT_MAX_THREADS 4
 
+#define NMR_POOL_SPIN_ITERS 16384
+
+static inline void nmr_cpu_relax(void) {
+#if defined(__x86_64__) || defined(__i386__)
+    __asm__ __volatile__("pause");
+#elif defined(__aarch64__) || defined(__arm__)
+    __asm__ __volatile__("yield");
+#endif
+}
+
 typedef struct {
     pthread_mutex_t dispatch_mu;
     pthread_mutex_t mu;
-    pthread_cond_t work_cv;
+    pthread_cond_t work_cvs[NMR_MAX_POOL_THREADS - 1];
     pthread_cond_t done_cv;
     pthread_t workers[NMR_MAX_POOL_THREADS - 1];
     int worker_ids[NMR_MAX_POOL_THREADS - 1];
+    uint64_t worker_gen[NMR_MAX_POOL_THREADS - 1];
+    int worker_sleeping[NMR_MAX_POOL_THREADS - 1];
     int num_workers;
     int create_failed;
     int shutdown;
-    uint64_t generation;
     nmr_work_fn fn;
     void *ctx;
     int active_threads;
     int workers_done;
+    int main_sleeping;
 } nmr_thread_pool_t;
 
 static nmr_thread_pool_t s_pool = {
     .dispatch_mu = PTHREAD_MUTEX_INITIALIZER,
     .mu = PTHREAD_MUTEX_INITIALIZER,
-    .work_cv = PTHREAD_COND_INITIALIZER,
     .done_cv = PTHREAD_COND_INITIALIZER,
     .num_workers = 0,
     .create_failed = 0,
     .shutdown = 0,
-    .generation = 0,
     .fn = NULL,
     .ctx = NULL,
     .active_threads = 0,
     .workers_done = 0,
+    .main_sleeping = 0,
 };
 
 static int s_online_cpus = 0;
@@ -77,30 +88,49 @@ int nmr_effective_thread_count(void) {
 
 static void *nmr_pool_worker_main(void *arg) {
     const int tid = *(const int *)arg;
+    const int idx = tid - 1;
     uint64_t my_gen = 0;
-    pthread_mutex_lock(&s_pool.mu);
     for (;;) {
-        while (!s_pool.shutdown && s_pool.generation == my_gen) {
-            pthread_cond_wait(&s_pool.work_cv, &s_pool.mu);
+        uint64_t g = __atomic_load_n(&s_pool.worker_gen[idx], __ATOMIC_ACQUIRE);
+        if (g == my_gen && !__atomic_load_n(&s_pool.shutdown, __ATOMIC_ACQUIRE)) {
+            for (int spin = 0; spin < NMR_POOL_SPIN_ITERS; ++spin) {
+                nmr_cpu_relax();
+                g = __atomic_load_n(&s_pool.worker_gen[idx], __ATOMIC_ACQUIRE);
+                if (g != my_gen || __atomic_load_n(&s_pool.shutdown, __ATOMIC_ACQUIRE)) {
+                    break;
+                }
+            }
         }
-        if (s_pool.shutdown) {
+        if (g == my_gen) {
+            pthread_mutex_lock(&s_pool.mu);
+            __atomic_store_n(&s_pool.worker_sleeping[idx], 1, __ATOMIC_SEQ_CST);
+            while (!__atomic_load_n(&s_pool.shutdown, __ATOMIC_SEQ_CST) &&
+                   __atomic_load_n(&s_pool.worker_gen[idx], __ATOMIC_SEQ_CST) == my_gen) {
+                pthread_cond_wait(&s_pool.work_cvs[idx], &s_pool.mu);
+            }
+            __atomic_store_n(&s_pool.worker_sleeping[idx], 0, __ATOMIC_RELEASE);
+            g = __atomic_load_n(&s_pool.worker_gen[idx], __ATOMIC_ACQUIRE);
+            int shut = __atomic_load_n(&s_pool.shutdown, __ATOMIC_ACQUIRE);
             pthread_mutex_unlock(&s_pool.mu);
+            if (shut) {
+                return NULL;
+            }
+        } else if (__atomic_load_n(&s_pool.shutdown, __ATOMIC_ACQUIRE)) {
             return NULL;
         }
-        my_gen = s_pool.generation;
-        if (tid < s_pool.active_threads) {
-            nmr_work_fn fn = s_pool.fn;
-            void *ctx = s_pool.ctx;
-            int nt = s_pool.active_threads;
-            pthread_mutex_unlock(&s_pool.mu);
 
-            fn(tid, nt, ctx);
+        my_gen = g;
+        nmr_work_fn fn = s_pool.fn;
+        void *ctx = s_pool.ctx;
+        int nt = s_pool.active_threads;
 
+        fn(tid, nt, ctx);
+
+        int done = __atomic_add_fetch(&s_pool.workers_done, 1, __ATOMIC_SEQ_CST);
+        if (done == nt - 1 && __atomic_load_n(&s_pool.main_sleeping, __ATOMIC_SEQ_CST)) {
             pthread_mutex_lock(&s_pool.mu);
-            s_pool.workers_done += 1;
-            if (s_pool.workers_done == nt - 1) {
-                pthread_cond_signal(&s_pool.done_cv);
-            }
+            pthread_cond_signal(&s_pool.done_cv);
+            pthread_mutex_unlock(&s_pool.mu);
         }
     }
 }
@@ -124,7 +154,14 @@ void nmr_pool_dispatch(nmr_work_fn fn, void *ctx, int requested_threads) {
         while (s_pool.num_workers < need_workers) {
             int idx = s_pool.num_workers;
             s_pool.worker_ids[idx] = idx + 1;
+            s_pool.worker_gen[idx] = 0;
+            s_pool.worker_sleeping[idx] = 0;
+            if (pthread_cond_init(&s_pool.work_cvs[idx], NULL) != 0) {
+                s_pool.create_failed = 1;
+                break;
+            }
             if (pthread_create(&s_pool.workers[idx], NULL, nmr_pool_worker_main, &s_pool.worker_ids[idx]) != 0) {
+                pthread_cond_destroy(&s_pool.work_cvs[idx]);
                 s_pool.create_failed = 1;
                 break;
             }
@@ -140,22 +177,49 @@ void nmr_pool_dispatch(nmr_work_fn fn, void *ctx, int requested_threads) {
         return;
     }
 
-    pthread_mutex_lock(&s_pool.mu);
     s_pool.fn = fn;
     s_pool.ctx = ctx;
     s_pool.active_threads = nt;
-    s_pool.workers_done = 0;
-    s_pool.generation += 1;
-    pthread_cond_broadcast(&s_pool.work_cv);
-    pthread_mutex_unlock(&s_pool.mu);
+    __atomic_store_n(&s_pool.workers_done, 0, __ATOMIC_RELAXED);
+
+    int need_wake = 0;
+    for (int i = 0; i < nt - 1; ++i) {
+        uint64_t next_gen = s_pool.worker_gen[i] + 1;
+        __atomic_store_n(&s_pool.worker_gen[i], next_gen, __ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&s_pool.worker_sleeping[i], __ATOMIC_SEQ_CST)) {
+            need_wake = 1;
+        }
+    }
+    if (need_wake) {
+        pthread_mutex_lock(&s_pool.mu);
+        for (int i = 0; i < nt - 1; ++i) {
+            if (__atomic_load_n(&s_pool.worker_sleeping[i], __ATOMIC_ACQUIRE)) {
+                pthread_cond_signal(&s_pool.work_cvs[i]);
+            }
+        }
+        pthread_mutex_unlock(&s_pool.mu);
+    }
 
     fn(0, nt, ctx);
 
-    pthread_mutex_lock(&s_pool.mu);
-    while (s_pool.workers_done < nt - 1) {
-        pthread_cond_wait(&s_pool.done_cv, &s_pool.mu);
+    const int target = nt - 1;
+    if (__atomic_load_n(&s_pool.workers_done, __ATOMIC_ACQUIRE) < target) {
+        for (int spin = 0; spin < NMR_POOL_SPIN_ITERS; ++spin) {
+            nmr_cpu_relax();
+            if (__atomic_load_n(&s_pool.workers_done, __ATOMIC_ACQUIRE) >= target) {
+                break;
+            }
+        }
     }
-    pthread_mutex_unlock(&s_pool.mu);
+    if (__atomic_load_n(&s_pool.workers_done, __ATOMIC_ACQUIRE) < target) {
+        pthread_mutex_lock(&s_pool.mu);
+        __atomic_store_n(&s_pool.main_sleeping, 1, __ATOMIC_SEQ_CST);
+        while (__atomic_load_n(&s_pool.workers_done, __ATOMIC_SEQ_CST) < target) {
+            pthread_cond_wait(&s_pool.done_cv, &s_pool.mu);
+        }
+        __atomic_store_n(&s_pool.main_sleeping, 0, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&s_pool.mu);
+    }
 
     pthread_mutex_unlock(&s_pool.dispatch_mu);
 }
@@ -168,11 +232,14 @@ static void nmr_pool_destroy(void) {
     int nw = s_pool.num_workers;
     if (nw > 0) {
         pthread_mutex_lock(&s_pool.mu);
-        s_pool.shutdown = 1;
-        pthread_cond_broadcast(&s_pool.work_cv);
+        __atomic_store_n(&s_pool.shutdown, 1, __ATOMIC_SEQ_CST);
+        for (int i = 0; i < nw; ++i) {
+            pthread_cond_signal(&s_pool.work_cvs[i]);
+        }
         pthread_mutex_unlock(&s_pool.mu);
         for (int i = 0; i < nw; ++i) {
             pthread_join(s_pool.workers[i], NULL);
+            pthread_cond_destroy(&s_pool.work_cvs[i]);
         }
         s_pool.num_workers = 0;
     }
