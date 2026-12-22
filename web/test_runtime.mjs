@@ -559,4 +559,214 @@ assert.equal(phonePolicy.outputBufferBytes(100), 100 * 4);
   assert.equal(fbDone.name, 'fb.nmrl');
 }
 
-console.log('All runtime architecture tests passed (profiles, PlaybackFSM, LatentStore MV/LRU, BackendSupervisor, ExecutionPolicy, Phase 1.2 accel/present, WGSL lint, Phase 3.2 MoQ transport).');
+// ---------------------------------------------------------------------------
+// 11. Phase 4.2: @nmr-live/player SDK (NmrPlayer + <nmr-video> Web Component)
+// ---------------------------------------------------------------------------
+{
+  const sdk = await import('./src/index.js');
+  assert.equal(typeof sdk.NmrPlayer, 'function');
+  assert.equal(typeof sdk.createNmrVideoElementClass, 'function');
+  assert.equal(typeof sdk.registerNmrVideo, 'function');
+  assert.equal(typeof sdk.MoqLiveTransport, 'function');
+  assert.equal(typeof sdk.parseNmrl, 'function');
+
+  // Mock Worker + Display for headless NmrPlayer static & live tests
+  const posted = [];
+  class MockWorker {
+    constructor(url, opts) {
+      this.url = url;
+      this.opts = opts;
+      this.terminated = false;
+      this.onmessage = null;
+    }
+    postMessage(msg) { posted.push(msg); }
+    emit(data) { this.onmessage?.({data}); }
+    terminate() { this.terminated = true; }
+  }
+  const drawn = [];
+  const mockDisplay = () => ({
+    hd: true,
+    draw(data, w, h, hd) { drawn.push({len: data.length, w, h, hd}); },
+    redraw(hd) { drawn.push({redraw: true, hd}); },
+  });
+
+  // Static clip lifecycle: load -> ready -> prepared -> frames -> seek -> slowMo -> grade -> HD
+  let lastWorker = null;
+  class TrackingWorker extends MockWorker {
+    constructor(url, opts) { super(url, opts); lastWorker = this; }
+  }
+  const events = [];
+  const player = new sdk.NmrPlayer({
+    canvas: {},
+    WorkerCtor: TrackingWorker,
+    displayFn: mockDisplay,
+    slowMo: 2,
+    interpMode: 'mc-slerp',
+    contrast: 1.1,
+    warmth: 0.15,
+    hd: true,
+    raf: () => 1,
+    cancelRaf: () => {},
+  });
+  player.on('ready', d => events.push(['ready', d.backend]));
+  player.on('frame', d => events.push(['frame', d.frameIndex, d.live]));
+  await player.load('/demos/alpine_lake.nmrl');
+
+  assert.equal(posted[0].type, 'init');
+  assert.equal(posted[1].type, 'load');
+  assert.equal(posted[1].slowFactor, 2);
+  assert.equal(posted[1].interpMode, 'mc-slerp');
+
+  lastWorker.emit({type: 'ready', gpu: true, native: true, phoneMode: false});
+  lastWorker.emit({
+    type: 'loaded',
+    reqId: posted[1].reqId,
+    streamId: posted[1].streamId,
+    key: 'alpine_lake.nmrl',
+    clip: {width: 832, height: 480, fps: 16, frames: 13, chunks: 4},
+    availableChunks: 4,
+    totalChunks: 4,
+  });
+  assert.equal(events[0][0], 'ready');
+  assert.equal(player.totalFrames, 25); // (13-1)*2 + 1 with slowMo=2
+
+  const frame0 = new Uint8ClampedArray(832 * 480 * 4);
+  lastWorker.emit({type: 'frames', id: player.fsm.id, index: 0, frames: [frame0]});
+  assert.equal(drawn.length, 1);
+  assert.equal(drawn[0].hd, true);
+  player.setHd(false);
+  assert.equal(drawn[1].redraw, true);
+  assert.equal(drawn[1].hd, false);
+
+  player.setSlowMo(4, 'mc-slerp');
+  assert.equal(posted[posted.length - 1].type, 'prepare');
+  assert.equal(posted[posted.length - 1].slowFactor, 4);
+
+  player.setGrade({contrast: 1.25, warmth: -0.1});
+  assert.equal(posted[posted.length - 1].type, 'prepare');
+  assert.ok(Math.abs(posted[posted.length - 1].contrast - 1.25) < 1e-6);
+
+  // Live connectLive() + MoQ/HTTP discovery + steer() + maxTier
+  const liveSteers = [];
+  let liveCap = 2;
+  class MockTransport {
+    constructor(opts) { this.opts = opts; }
+    async connect() {
+      this.opts.onTransportMode?.('http-chunked');
+      this.opts.onInit?.(new Uint8Array([1, 2, 3, 4]));
+      this.opts.onChunk?.({chunkBytes: new Uint8Array([9, 8, 7]), maxTier: 2});
+    }
+    async sendPromptSteer(prompt, tb) { liveSteers.push({prompt, tb}); return {status: 'queued'}; }
+    async sendCameraAction(action) { liveSteers.push({action}); return {status: 'queued'}; }
+    setMaxTier(t) { liveCap = t; }
+    close() {}
+  }
+  const livePlayer = new sdk.NmrPlayer({
+    canvas: {},
+    WorkerCtor: TrackingWorker,
+    displayFn: mockDisplay,
+    TransportCtor: MockTransport,
+    fetchFn: async () => ({
+      ok: true,
+      async json() {
+        return {
+          moq_available: false,
+          http_nmrl_url: '/api/live/stream/nmrl',
+          http_steer_url: '/api/live/steer',
+        };
+      },
+    }),
+    raf: () => 1,
+    cancelRaf: () => {},
+  });
+  const liveConn = await livePlayer.connectLive('http://127.0.0.1:8766', {maxTier: 1});
+  assert.equal(liveConn.mode, 'http-chunked');
+  assert.equal(posted.some(m => m.type === 'liveInit'), true);
+  const liveChunkMsg = posted.find(m => m.type === 'liveChunk');
+  assert.ok(liveChunkMsg);
+  assert.equal(liveChunkMsg.maxTier, 1);
+
+  await livePlayer.steer({prompt: 'midnight aurora', action: {dx: 0.3}});
+  assert.equal(liveSteers.length, 2);
+  assert.equal(liveSteers[0].prompt, 'midnight aurora');
+  assert.deepEqual(liveSteers[1].action, {dx: 0.3});
+  livePlayer.setMaxTier(0);
+  assert.equal(liveCap, 0);
+  livePlayer.destroy();
+  player.destroy();
+
+  // Mock HTMLElement test for <nmr-video> Web Component
+  class MockHTMLElement {
+    constructor() {
+      this._attrs = new Map();
+      this._dispatched = [];
+    }
+    attachShadow() {
+      return {innerHTML: '', querySelector: () => null};
+    }
+    getAttribute(k) { return this._attrs.has(k) ? this._attrs.get(k) : null; }
+    hasAttribute(k) { return this._attrs.has(k); }
+    setAttribute(k, v) {
+      const old = this.getAttribute(k);
+      this._attrs.set(k, String(v));
+      this.attributeChangedCallback?.(k, old, String(v));
+    }
+    removeAttribute(k) {
+      const old = this.getAttribute(k);
+      this._attrs.delete(k);
+      this.attributeChangedCallback?.(k, old, null);
+    }
+    dispatchEvent(ev) { this._dispatched.push(ev); }
+  }
+  const ctorCalls = [];
+  class StubPlayer {
+    constructor(opts) {
+      ctorCalls.push(opts);
+      this.handlers = new Map();
+      this.loaded = [];
+      this.steers = [];
+      this.slowMo = opts.slowMo;
+      this.paused = !opts.autoplay;
+    }
+    on(e, fn) { this.handlers.set(e, fn); }
+    async load(src) { this.loaded.push(src); }
+    async connectLive(u) { this.liveUrl = u; }
+    async steer(p) { this.steers.push(p); return {status: 'queued'}; }
+    setSlowMo(f, m) { this.slowMo = f; this.interp = m; }
+    setGrade(g) { this.grade = g; }
+    setHd(h) { this.hd = h; }
+    setLoop(l) { this.loop = l; }
+    setProfile(p) { this.profile = p; }
+    setMaxTier(t) { this.maxTier = t; }
+    play() { this.paused = false; this.handlers.get('play')?.({}); }
+    pause() { this.paused = true; this.handlers.get('pause')?.({}); }
+    destroy() { this.destroyed = true; }
+  }
+  const TestEl = sdk.createNmrVideoElementClass(MockHTMLElement, {PlayerCtor: StubPlayer});
+  assert.ok(TestEl.observedAttributes.includes('src'));
+  assert.ok(TestEl.observedAttributes.includes('live-url'));
+  assert.ok(TestEl.observedAttributes.includes('slowmo'));
+  const el = new TestEl();
+  el.setAttribute('src', '/demos/alpine_lake.nmrl');
+  el.setAttribute('slowmo', '2');
+  el.setAttribute('interp', 'mc-slerp');
+  el.setAttribute('autoplay', '');
+  el.connectedCallback();
+  assert.equal(ctorCalls.length, 1);
+  assert.equal(ctorCalls[0].slowMo, 2);
+  assert.equal(el.player.loaded[0], '/demos/alpine_lake.nmrl');
+
+  el.setAttribute('slowmo', '4');
+  assert.equal(el.player.slowMo, 4);
+  el.setAttribute('contrast', '1.2');
+  assert.equal(el.player.grade.contrast, 1.2);
+  await el.steer('stormy sea');
+  assert.equal(el.player.steers[0], 'stormy sea');
+  el.pause();
+  assert.equal(el.paused, true);
+  assert.equal(el._dispatched.some(e => e.type === 'nmr-pause'), true);
+  el.disconnectedCallback();
+  assert.equal(el.player, null);
+}
+
+console.log('All runtime architecture tests passed (profiles, PlaybackFSM, LatentStore MV/LRU, BackendSupervisor, ExecutionPolicy, Phase 1.2 accel/present, WGSL lint, Phase 3.2 MoQ transport, Phase 4.2 @nmr-live/player & <nmr-video>).');

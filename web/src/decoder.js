@@ -4,6 +4,7 @@
 
 import initWasm from '../nmr_wasm.js';
 import {LatentStore} from './latent_store.js';
+import {createLiveDecoder} from './nmr2_unpacker.js';
 import {BackendSupervisor} from './backends/supervisor.js';
 import {resolveProfile} from './profiles.js';
 
@@ -13,6 +14,8 @@ function getWasm() {
 }
 
 const recyclePool = [];
+let liveDecoder = null;
+let liveChunkIndex = 0;
 
 const store = new LatentStore({
   getWasm,
@@ -107,7 +110,60 @@ self.onmessage = async ({data}) => {
       const nextProfile = resolveProfile(data.profile ?? data.phoneMode);
       store.setProfile(nextProfile);
       await supervisor.setProfile(nextProfile);
+    } else if (data.type === 'liveInit') {
+      if (liveDecoder) {
+        liveDecoder.free();
+        liveDecoder = null;
+      }
+      const wasm = await getWasm();
+      const initBytes = data.initBytes instanceof Uint8Array ? data.initBytes : new Uint8Array(data.initBytes);
+      liveDecoder = createLiveDecoder(initBytes, wasm);
+      liveChunkIndex = 0;
+      postMessage({
+        type: 'liveReady',
+        header: liveDecoder.header,
+      });
+    } else if (data.type === 'liveChunk') {
+      if (!liveDecoder) {
+        postMessage({type: 'error', message: 'Live decoder not initialized'});
+        return;
+      }
+      const chunkBytes = data.chunkBytes instanceof Uint8Array ? data.chunkBytes : new Uint8Array(data.chunkBytes);
+      const maxTier = Number.isInteger(data.maxTier) ? data.maxTier : 2;
+      const z = liveDecoder.decodeChunk(chunkBytes, {maxTier});
+      const idx = liveChunkIndex++;
+      const {lat_h: h, lat_w: w, rgb_width: width, rgb_height: height, fps} = liveDecoder.header;
+      const start = performance.now();
+      const res = await supervisor.step(z, h, w, idx, recyclePool);
+      if (!res) return;
+      postMessage(
+        {
+          type: 'liveFrames',
+          id: data.id || 0,
+          index: idx,
+          width,
+          height,
+          fps,
+          maxTier,
+          frames: res.frames,
+          gpu: res.gpu,
+          native: res.native,
+          phoneMode: res.phoneMode,
+          ms: performance.now() - start,
+        },
+        res.frames.map(a => a.buffer),
+      );
+    } else if (data.type === 'liveReset') {
+      if (liveDecoder) {
+        liveDecoder.free();
+        liveDecoder = null;
+      }
+      liveChunkIndex = 0;
     } else if (data.type === 'shutdown') {
+      if (liveDecoder) {
+        liveDecoder.free();
+        liveDecoder = null;
+      }
       recyclePool.length = 0;
       await supervisor.shutdown({destroyDevice: true});
     } else if (data.type === 'simulateDeviceLoss') {
