@@ -73,6 +73,211 @@ class CausalWanConfig:
         )
 
 
+SPARSE_ATTN_MODES: tuple[str, ...] = ("none", "window", "radial")
+
+
+@dataclass(frozen=True)
+class SparseAttnConfig:
+    """Training-free causal spatiotemporal sparse self-attention configuration.
+
+    Modes:
+      - ``"none"``:   Dense causal rolling KV-cache attention (baseline).
+      - ``"window"``: Block-0 frame sinks + most recent ``window_frames`` past frames + current block.
+      - ``"radial"``: Block-0 frame sinks (1x1) + current block (1x1) + near ``radial_local_frames``
+                      (1x1) + mid ``radial_mid_frames`` (2x2 phase-staggered spatial stride) +
+                      far remaining history (4x4 phase-staggered spatial stride).
+    """
+
+    mode: str = "none"
+    window_frames: int = 6
+    radial_local_frames: int = 3
+    radial_mid_frames: int = 6
+    keep_dense_first_last: bool = True
+
+    def is_layer_sparse(self, layer_idx: int, num_layers: int) -> bool:
+        if self.mode == "none":
+            return False
+        if self.keep_dense_first_last and num_layers > 2 and (layer_idx == 0 or layer_idx == num_layers - 1):
+            return False
+        return True
+
+
+def normalize_sparse_attn(spec: SparseAttnConfig | str | bool | None) -> SparseAttnConfig:
+    """Normalize a bool, mode string, or `SparseAttnConfig` into a validated `SparseAttnConfig`."""
+    if spec is None or spec is False:
+        return SparseAttnConfig(mode="none")
+    if spec is True:
+        return SparseAttnConfig(mode="radial")
+    if isinstance(spec, SparseAttnConfig):
+        if spec.mode not in SPARSE_ATTN_MODES:
+            raise ValueError(f"Unsupported sparse_attn mode: {spec.mode!r}; expected one of {SPARSE_ATTN_MODES}")
+        return spec
+    if isinstance(spec, str):
+        key = spec.strip().lower()
+        if key in ("", "none", "off", "false", "0", "dense"):
+            return SparseAttnConfig(mode="none")
+        if key in ("1", "true", "on", "radial"):
+            return SparseAttnConfig(mode="radial")
+        if key in ("window", "windowed", "sliding"):
+            return SparseAttnConfig(mode="window")
+        raise ValueError(f"Unsupported sparse_attn mode: {spec!r}; expected one of {SPARSE_ATTN_MODES}")
+    raise TypeError(f"Unsupported sparse_attn spec type: {type(spec).__name__}")
+
+
+def _stride_spatial_frames(
+    x: mx.array,
+    *,
+    num_frames: int,
+    grid_h: int,
+    grid_w: int,
+    stride: int,
+) -> mx.array:
+    """Phase-staggered spatial striding over `[B, H, F * gh * gw, D]` preserving exact post-RoPE keys."""
+    if num_frames <= 0 or stride <= 1 or grid_h < stride or grid_w < stride:
+        return x
+    bsz, n_heads, _, h_dim = (int(d) for d in x.shape)
+    xf = x.reshape(bsz, n_heads, num_frames, grid_h, grid_w, h_dim)
+    # Uniform spatial stride keeps exact RoPE phase/norms and runs as a single Metal copy/slice;
+    # stagger start offset per frame group only when frames >= 2 and dimensions allow equal sub-grid sizes.
+    sub_h = (grid_h + stride - 1) // stride
+    sub_w = (grid_w + stride - 1) // stride
+    if grid_h % stride == 0 and grid_w % stride == 0 and num_frames > 1:
+        # Stagger (oy, ox) across frames modulo stride^2 so multi-frame history covers all spatial phases
+        parts: list[mx.array] = []
+        n_phases = stride * stride
+        for f_idx in range(num_frames):
+            ph = f_idx % n_phases
+            oy = ph // stride
+            ox = ph % stride
+            parts.append(xf[:, :, f_idx : f_idx + 1, oy::stride, ox::stride, :])
+        sub = mx.concatenate(parts, axis=2)
+    else:
+        sub = xf[:, :, :, 0::stride, 0::stride, :]
+    return sub.reshape(bsz, n_heads, num_frames * sub_h * sub_w, h_dim)
+
+
+def _select_sparse_kv_from_cache(
+    buf_k: mx.array,
+    buf_v: mx.array,
+    cur_k: mx.array,
+    cur_v: mx.array,
+    *,
+    valid_len: int,
+    sink_tokens: int,
+    max_tokens: int,
+    ring_cursor: int,
+    grid_h: int,
+    grid_w: int,
+    sparse_cfg: SparseAttnConfig,
+) -> tuple[mx.array, mx.array]:
+    """Build compact `(k_sparse, v_sparse)` from a ring KV cache without dense mask overhead.
+
+    Preserves Block-0 frame sinks at 1x1 resolution, handles wrapped ring-buffer chronology
+    exactly, and applies either Windowed or Radial spatiotemporal token selection on past frames.
+    """
+    l_frame = grid_h * grid_w
+    if valid_len <= 0 or l_frame <= 0 or (valid_len % l_frame) != 0:
+        if valid_len <= 0:
+            return cur_k, cur_v
+        return (
+            mx.concatenate([buf_k[:, :, :valid_len, :], cur_k], axis=2),
+            mx.concatenate([buf_v[:, :, :valid_len, :], cur_v], axis=2),
+        )
+
+    eff_sink = min(valid_len, sink_tokens) if (0 < sink_tokens < max_tokens) else 0
+    past_non_sink_len = valid_len - eff_sink
+    past_frames = past_non_sink_len // l_frame
+
+    if past_frames <= 0:
+        if eff_sink > 0:
+            return (
+                mx.concatenate([buf_k[:, :, :eff_sink, :], cur_k], axis=2),
+                mx.concatenate([buf_v[:, :, :eff_sink, :], cur_v], axis=2),
+            )
+        return cur_k, cur_v
+
+    # Extract non-sink past in exact chronological order (oldest -> newest)
+    if ring_cursor == 0 or valid_len < max_tokens:
+        past_k = buf_k[:, :, eff_sink:valid_len, :]
+        past_v = buf_v[:, :, eff_sink:valid_len, :]
+    else:
+        split = eff_sink + ring_cursor
+        past_k = mx.concatenate([buf_k[:, :, split:valid_len, :], buf_k[:, :, eff_sink:split, :]], axis=2)
+        past_v = mx.concatenate([buf_v[:, :, split:valid_len, :], buf_v[:, :, eff_sink:split, :]], axis=2)
+
+    parts_k: list[mx.array] = []
+    parts_v: list[mx.array] = []
+    if eff_sink > 0:
+        parts_k.append(buf_k[:, :, :eff_sink, :])
+        parts_v.append(buf_v[:, :, :eff_sink, :])
+
+    if sparse_cfg.mode == "window":
+        keep_f = min(past_frames, max(0, int(sparse_cfg.window_frames)))
+        if keep_f > 0:
+            keep_toks = keep_f * l_frame
+            parts_k.append(past_k[:, :, past_non_sink_len - keep_toks :, :])
+            parts_v.append(past_v[:, :, past_non_sink_len - keep_toks :, :])
+    elif sparse_cfg.mode == "radial":
+        local_f = min(past_frames, max(0, int(sparse_cfg.radial_local_frames)))
+        rem_after_local = past_frames - local_f
+        mid_f = min(rem_after_local, max(0, int(sparse_cfg.radial_mid_frames)))
+        far_f = rem_after_local - mid_f
+
+        pos = 0
+        if far_f > 0:
+            far_toks = far_f * l_frame
+            parts_k.append(
+                _stride_spatial_frames(
+                    past_k[:, :, pos : pos + far_toks, :],
+                    num_frames=far_f,
+                    grid_h=grid_h,
+                    grid_w=grid_w,
+                    stride=4,
+                )
+            )
+            parts_v.append(
+                _stride_spatial_frames(
+                    past_v[:, :, pos : pos + far_toks, :],
+                    num_frames=far_f,
+                    grid_h=grid_h,
+                    grid_w=grid_w,
+                    stride=4,
+                )
+            )
+            pos += far_toks
+        if mid_f > 0:
+            mid_toks = mid_f * l_frame
+            parts_k.append(
+                _stride_spatial_frames(
+                    past_k[:, :, pos : pos + mid_toks, :],
+                    num_frames=mid_f,
+                    grid_h=grid_h,
+                    grid_w=grid_w,
+                    stride=2,
+                )
+            )
+            parts_v.append(
+                _stride_spatial_frames(
+                    past_v[:, :, pos : pos + mid_toks, :],
+                    num_frames=mid_f,
+                    grid_h=grid_h,
+                    grid_w=grid_w,
+                    stride=2,
+                )
+            )
+            pos += mid_toks
+        if local_f > 0:
+            parts_k.append(past_k[:, :, pos:, :])
+            parts_v.append(past_v[:, :, pos:, :])
+    else:
+        parts_k.append(past_k)
+        parts_v.append(past_v)
+
+    parts_k.append(cur_k)
+    parts_v.append(cur_v)
+    return mx.concatenate(parts_k, axis=2), mx.concatenate(parts_v, axis=2)
+
+
 def _silu(x: mx.array) -> mx.array:
     return x * mx.sigmoid(x)
 
@@ -272,7 +477,7 @@ class CausalWanMlxModel:
         self.compute_dtype = mx.float16
         self.compile_model = bool(compile_model)
         self._freqs_t, self._freqs_h, self._freqs_w = self._build_rope_tables(max_pos=1024)
-        self._compiled_blocks: dict[tuple[int, bool, int, bool, bool, int, int, int], Any] = {}
+        self._compiled_blocks: dict[tuple[Any, ...], Any] = {}
         self._precast_layer_params()
 
     def _precast_layer_params(self) -> None:
@@ -407,6 +612,12 @@ class CausalWanMlxModel:
         buf_v: mx.array | None,
         *,
         valid_len: int = 0,
+        sink_tokens: int = 0,
+        max_tokens: int = 0,
+        ring_cursor: int = 0,
+        grid_h: int = 0,
+        grid_w: int = 0,
+        sparse_cfg: SparseAttnConfig | None = None,
         cross_mask: mx.array | None = None,
         bsz: int,
         num_frames: int,
@@ -445,12 +656,37 @@ class CausalWanMlxModel:
         k_h = k.astype(self.compute_dtype).transpose(0, 2, 1, 3)
         v_h = v.reshape(bsz, seq_len, n_heads, h_dim).transpose(0, 2, 1, 3)
 
+        use_sparse = (
+            sparse_cfg is not None
+            and sparse_cfg.is_layer_sparse(idx, self.cfg.num_layers)
+            and buf_k is not None
+            and buf_v is not None
+            and valid_len > 0
+            and grid_h > 0
+            and grid_w > 0
+        )
         if buf_k is not None and buf_v is not None:
             end_len = valid_len + seq_len
             buf_k[:, :, valid_len:end_len, :] = k_h
             buf_v[:, :, valid_len:end_len, :] = v_h
-            k_all = buf_k[:, :, :end_len, :]
-            v_all = buf_v[:, :, :end_len, :]
+            if use_sparse:
+                assert sparse_cfg is not None
+                k_all, v_all = _select_sparse_kv_from_cache(
+                    buf_k,
+                    buf_v,
+                    k_h,
+                    v_h,
+                    valid_len=valid_len,
+                    sink_tokens=sink_tokens,
+                    max_tokens=max_tokens,
+                    ring_cursor=ring_cursor,
+                    grid_h=grid_h,
+                    grid_w=grid_w,
+                    sparse_cfg=sparse_cfg,
+                )
+            else:
+                k_all = buf_k[:, :, :end_len, :]
+                v_all = buf_v[:, :, :end_len, :]
             out_k, out_v = buf_k, buf_v
         else:
             k_all, v_all = k_h, v_h
@@ -499,13 +735,35 @@ class CausalWanMlxModel:
         *,
         has_buf: bool,
         valid_len: int,
+        sink_tokens: int = 0,
+        max_tokens: int = 0,
+        ring_cursor: int = 0,
+        grid_h: int = 0,
+        grid_w: int = 0,
+        sparse_cfg: SparseAttnConfig | None = None,
         need_kv: bool,
         has_cross_mask: bool = False,
         bsz: int,
         num_frames: int,
         l_frame: int,
     ):
-        key = (idx, has_buf, valid_len, need_kv, has_cross_mask, bsz, num_frames, l_frame)
+        sparse_active = sparse_cfg is not None and sparse_cfg.is_layer_sparse(idx, self.cfg.num_layers) and valid_len > 0
+        key = (
+            idx,
+            has_buf,
+            valid_len,
+            need_kv,
+            has_cross_mask,
+            bsz,
+            num_frames,
+            l_frame,
+            sparse_cfg if sparse_active else None,
+            sink_tokens if sparse_active else 0,
+            max_tokens if sparse_active else 0,
+            ring_cursor if sparse_active else 0,
+            grid_h if sparse_active else 0,
+            grid_w if sparse_active else 0,
+        )
         fn = self._compiled_blocks.get(key)
         if fn is not None:
             return fn
@@ -528,6 +786,12 @@ class CausalWanMlxModel:
                 buf_k,
                 buf_v,
                 valid_len=valid_len,
+                sink_tokens=sink_tokens,
+                max_tokens=max_tokens,
+                ring_cursor=ring_cursor,
+                grid_h=grid_h,
+                grid_w=grid_w,
+                sparse_cfg=sparse_cfg,
                 cross_mask=c_mask,
                 bsz=bsz,
                 num_frames=num_frames,
@@ -575,8 +839,10 @@ class CausalWanMlxModel:
         is_cache_update: bool = False,
         sink_frames: int = 3,
         max_kv_frames: int = 21,
+        sparse_attn: SparseAttnConfig | str | bool | None = None,
     ) -> tuple[mx.array, list[KVCacheEntry]]:
         """Run Causal Wan DiT forward over `[B, 16, F, H, W]` with causal rolling KV cache."""
+        sparse_cfg = normalize_sparse_attn(sparse_attn)
         bsz, channels, num_frames, lat_h, lat_w = x.shape
         pt, ph, pw = self.cfg.patch_size
         if pt != 1 or lat_h % ph != 0 or lat_w % pw != 0:
@@ -666,12 +932,19 @@ class CausalWanMlxModel:
 
             has_buf = cache is not None
             valid_len = cache.valid_len if cache is not None else 0
+            ring_cursor = cache.ring_cursor if cache is not None else 0
 
             if self.compile_model:
                 step_fn = self._get_compiled_layer(
                     idx,
                     has_buf=has_buf,
                     valid_len=valid_len,
+                    sink_tokens=sink_tokens,
+                    max_tokens=max_tokens,
+                    ring_cursor=ring_cursor,
+                    grid_h=grid_h,
+                    grid_w=grid_w,
+                    sparse_cfg=sparse_cfg,
                     need_kv=is_cache_update,
                     has_cross_mask=cross_mask is not None,
                     bsz=bsz,
@@ -701,6 +974,12 @@ class CausalWanMlxModel:
                     cache.buf_k if cache is not None else None,
                     cache.buf_v if cache is not None else None,
                     valid_len=valid_len,
+                    sink_tokens=sink_tokens,
+                    max_tokens=max_tokens,
+                    ring_cursor=ring_cursor,
+                    grid_h=grid_h,
+                    grid_w=grid_w,
+                    sparse_cfg=sparse_cfg,
                     cross_mask=cross_mask,
                     bsz=bsz,
                     num_frames=num_frames,
@@ -763,6 +1042,7 @@ class CausalWanMlxStreamer:
         compile_model: bool = False,
         num_steps: int = 3,
         skip_clean_kv_pass: bool = True,
+        sparse_attn: SparseAttnConfig | str | bool | None = None,
         model: CausalWanMlxModel | None = None,
         model_dir: Path | None = None,
         umt5_dir: Path | None = None,
@@ -798,6 +1078,7 @@ class CausalWanMlxStreamer:
         self.seed = int(seed)
         self.rng = np.random.default_rng(self.seed)
         self.skip_clean_kv_pass = bool(skip_clean_kv_pass)
+        self.sparse_attn = normalize_sparse_attn(sparse_attn)
 
         base_steps = tuple(self.cfg.denoising_step_list)
         n_s = max(1, min(len(base_steps), int(num_steps)))
@@ -1010,6 +1291,7 @@ class CausalWanMlxStreamer:
                 is_cache_update=capture_here,
                 sink_frames=self.sink_frames,
                 max_kv_frames=self.max_kv_frames,
+                sparse_attn=self.sparse_attn,
             )
             if capture_here:
                 inline_kv = cand_kv
@@ -1040,6 +1322,7 @@ class CausalWanMlxStreamer:
                 is_cache_update=True,
                 sink_frames=self.sink_frames,
                 max_kv_frames=self.max_kv_frames,
+                sparse_attn=self.sparse_attn,
             )
         kv_arrays = [arr for kv in updated_kv if kv is not None for arr in kv]
         if kv_arrays:
@@ -1061,6 +1344,7 @@ class CausalWanMlxStreamer:
             "kv_update_s": round(kv_update_s, 3),
             "block_total_s": round(denoise_s + kv_update_s, 3),
             "peak_mem_gb": round(float(mx.get_peak_memory()) / 1e9, 2),
+            "sparse_attn": self.sparse_attn.mode,
         }
         self.frame_offset += self.block_frames
         self.block_idx += 1
@@ -1091,6 +1375,7 @@ def stream_generate_to_nmrl(
     compile_model: bool = False,
     num_steps: int = 3,
     skip_clean_kv_pass: bool = True,
+    sparse_attn: SparseAttnConfig | str | bool | None = None,
     steer_transition_blocks: int = 2,
     recache_frames: int | None = None,
     recache_noise_sigma: float | None = None,
@@ -1104,6 +1389,7 @@ def stream_generate_to_nmrl(
     for sp in dict.fromkeys(steer_map.values()):
         if sp != prompt:
             _encode_prompt_umt5(model_root=FASTMETAL_MODEL_DIR, prompt=sp, max_sequence_length=512, use_cache=True)
+    sparse_cfg = normalize_sparse_attn(sparse_attn)
     streamer = CausalWanMlxStreamer(
         prompt=prompt,
         height=height,
@@ -1113,6 +1399,7 @@ def stream_generate_to_nmrl(
         compile_model=compile_model,
         num_steps=num_steps,
         skip_clean_kv_pass=skip_clean_kv_pass,
+        sparse_attn=sparse_cfg,
     )
     packer = Nmr2LivePacker(
         rgb_size=(width, height),
@@ -1125,6 +1412,7 @@ def stream_generate_to_nmrl(
             "steers": {str(k): v for k, v in sorted(steer_map.items())},
             "blocks": int(num_blocks),
             "steer_transition_blocks": int(steer_transition_blocks),
+            "sparse_attn": sparse_cfg.mode,
         },
     )
     dec = create_mlx_decoder(decoder_name, dtype="float16") if (decoder_name and progress_cb is not None) else None

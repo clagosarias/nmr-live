@@ -688,6 +688,7 @@ class _RuntimeState:
         decoder_name: str | None = None,
         enhance: str = DEFAULT_ENHANCER,
         progressive: bool = False,
+        sparse_attn: str | bool | None = None,
     ) -> dict[str, Any]:
         q_val = _clamp_quality(quality, 3)
         use_progressive = bool(progressive or (self.moq_server is not None and self.moq_server.running))
@@ -754,6 +755,7 @@ class _RuntimeState:
                         precision=precision,
                         num_steps=int(num_steps),
                         skip_clean_kv_pass=bool(skip_clean_kv_pass),
+                        sparse_attn=sparse_attn,
                     )
 
                 total_wire = 0
