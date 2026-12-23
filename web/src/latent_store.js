@@ -80,9 +80,10 @@ export class LatentStore {
     }
   }
 
-  touchCache(key) {
+  touchCache(key, url) {
     const entry = this.clipCache.get(key);
-    if (!entry) return null;
+    // The SDK can load files with the same basename from different directories.
+    if (!entry || entry.url !== url) return null;
     this.clipCache.delete(key);
     this.clipCache.set(key, entry);
     return entry;
@@ -145,15 +146,21 @@ export class LatentStore {
   }
 
   async unpackClip({key, url, file, bytes}, {isCancelled, signal, protectedKeys, onProgressiveChunk}) {
-    const cached = this.touchCache(key);
+    const cached = this.touchCache(key, url);
     if (cached) return cached;
     let source, totalBytes;
     if (file) {
       source = file.stream();
       totalBytes = file.size;
     } else {
-      const res = await fetch(url, {signal});
-      if (!res.ok) throw Error('Clip download failed');
+      let res;
+      try {
+        res = await fetch(url, {signal});
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        throw Error('Clip download failed. Check your connection and the server’s CORS settings.');
+      }
+      if (!res.ok) throw Error(`Clip download failed (HTTP ${res.status}). Check the clip URL.`);
       source = res.body;
       totalBytes = Number.isFinite(bytes) && bytes > 0 ? bytes : null;
     }
@@ -161,7 +168,7 @@ export class LatentStore {
       await source?.cancel?.().catch(() => {});
       return null;
     }
-    const clip = {key, latents: [], motions: [], bytes: totalBytes, latentBytes: 0, motionBytes: 0, cacheBytes: 0};
+    const clip = {key, url, latents: [], motions: [], bytes: totalBytes, latentBytes: 0, motionBytes: 0, cacheBytes: 0};
     const wasm = await this.getWasm();
     if (isCancelled()) {
       await source?.cancel?.().catch(() => {});
@@ -234,7 +241,7 @@ export class LatentStore {
     return this.runExclusive(reqId, async ({isCancelled, signal}) => {
       const protectedKeys = new Set([key]);
       const neutral = isNeutral(slow, contrast, warmth, slowFactor);
-      const cached = this.touchCache(key);
+      const cached = this.touchCache(key, url);
       if (cached) {
         const prepared = await this.prepareLatents(cached, {slow, slowFactor, interpMode, contrast, warmth}, isCancelled);
         if (!prepared || isCancelled()) return;

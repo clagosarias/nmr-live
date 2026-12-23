@@ -23,8 +23,13 @@ export async function fetchCached(url, cacheName) {
       if (hit) return await hit.arrayBuffer();
     }
   } catch { /* Private browsing and HTTP can disable CacheStorage. */ }
-  const response = await fetch(url);
-  if (!response.ok) throw Error('Model download failed (' + response.status + ')');
+  let response;
+  try {
+    response = await fetch(url);
+  } catch {
+    throw Error('Model download failed. Check your connection and the server’s CORS settings.');
+  }
+  if (!response.ok) throw Error(`Model download failed (HTTP ${response.status}). Check the decoder model URL.`);
   if (cache) cache.put(url, response.clone()).catch(() => {});
   return response.arrayBuffer();
 }
