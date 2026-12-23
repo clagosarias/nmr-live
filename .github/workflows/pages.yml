@@ -1,6 +1,8 @@
 name: Static Studio
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
 
@@ -8,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: pages
+  group: pages-${{ github.event.pull_request.number || 'deploy' }}
   cancel-in-progress: false
 
 jobs:
@@ -38,23 +40,33 @@ jobs:
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           node web/lint_wgsl.mjs
+          npm_config_include=dev web/build_site.sh
           node web/test_runtime.mjs
-          web/build_site.sh
           node web/test_wasm_parity.mjs
-          test -f site/index.html
-          python -m http.server --bind 127.0.0.1 -d site 8790 &
+      - name: Test the staged embed under the GitHub Pages subpath
+        env:
+          STUDIO_URL: http://127.0.0.1:8790/nmr-live/
+        run: |
+          web/node_modules/.bin/playwright install --with-deps --only-shell chromium
+          mkdir "$RUNNER_TEMP/preview"
+          ln -s "$PWD/site" "$RUNNER_TEMP/preview/nmr-live"
+          python -m http.server --bind 127.0.0.1 -d "$RUNNER_TEMP/preview" 8790 &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           for _ in $(seq 1 30); do
-            curl -fsS http://127.0.0.1:8790/index.html >/dev/null && break
+            curl -fsS "${STUDIO_URL}index.html" >/dev/null && break
             sleep 0.2
           done
           python web/test_site.py
+          node web/test_embed.mjs
       - uses: actions/configure-pages@v5
+        if: github.event_name != 'pull_request'
       - uses: actions/upload-pages-artifact@v4
+        if: github.event_name != 'pull_request'
         with:
           path: site
   deploy:
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     permissions:
