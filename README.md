@@ -8,6 +8,18 @@ NMR Live separates video generation from rendering. It streams *latents*, the mo
 
 Open **Alpine Lake**, turn on **2× Slow-Mo**, then adjust the warmth under **Look**. Your browser makes both changes locally. No installation or API key required.
 
+## Embed a video
+
+[Try the browser embed](https://clagosarias.github.io/nmr-live/embed.html) or follow the [SDK quickstart](docs/PLAYER_SDK.md). After [building the static site](web/README.md#build--local-preview), add this to a page next to `site/embed.html`.
+
+```html
+<script type="module" src="./src/index.js"></script>
+<nmr-video src="./demos/alpine_lake.nmrl" autoplay loop controls
+           style="width:100%;max-width:832px;aspect-ratio:832/480"></nmr-video>
+```
+
+The player uses WebAssembly to unpack the clip and WebGPU to render it on supported devices. CPU fallback can take several seconds per chunk. The SDK ships with the static site.
+
 ## Why stream latents?
 
 Video codecs such as H.264 and AV1 work on images. To use them for generative video, a server first runs a neural decoder to turn the model's output into frames, then compresses those frames for delivery. NMR Live takes the model's output one step earlier.
@@ -106,6 +118,10 @@ Run `nmr-live --help` for all commands or `nmr-live stream --help` for generatio
 </details>
 
 ## Integrate a generator
+
+NMR2.5 can pack a base layer and two optional detail layers. A sender can drop detail from a progressive stream without re-encoding. Use `pack_nmrl(..., progressive=True)` and `truncate_nmrl_tier()` for stored clips. See the [wire format](docs/NMR_WIRE_SPEC.md) for the layer layout.
+
+For a local test, [replay a bundled clip](docs/PLAYER_SDK.md#replay-a-local-stream) over HTTP with `nmr-live serve-remote`. Install the core from a source checkout with `python -m pip install -e .` or `python -m pip install -e ".[remote]"` for WebTransport/MoQ. The [Scope integration](integrations/scope/README.md) shows where to pass blocks from a generator.
 
 Connect immediately before neural decoding. The current codec expects **normalized Wan 2.1-compatible latents** with 16 channels.
 

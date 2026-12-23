@@ -130,7 +130,7 @@ def _pack_nmrl_v1(
 
     q_step, dz_ratio = QUALITY_TIERS[quality]
     if zstd is None:
-        raise ImportError("Legacy NMR1 v1 packing requires optional 'zstandard' (`pip install nmr-live[v1]`)")
+        raise ImportError("Legacy NMR1 v1 packing requires optional 'zstandard' (`pip install -e \".[v1]\"`)")
     comp = zstd.ZstdCompressor(level=zstd_level)
     chunk_blobs: list[bytes] = []
     z_hat_prev: np.ndarray | None = None
@@ -935,7 +935,7 @@ def _iter_v1_chunks(
     """Decode NMR1 chunks ``0..limit-1``, yielding denormalized ``[1, C, H, W]`` chunks for ``t >= start_chunk``."""
     q_step, dz_ratio = QUALITY_TIERS[hdr.quality]
     if zstd is None:
-        raise ImportError("Legacy NMR1 v1 decoding requires optional 'zstandard' (`pip install nmr-live[v1]`)")
+        raise ImportError("Legacy NMR1 v1 decoding requires optional 'zstandard' (`pip install -e \".[v1]\"`)")
     decomp = zstd.ZstdDecompressor()
     chunk_shape = (hdr.channels, hdr.lat_h, hdr.lat_w)
     z_hat_prev: np.ndarray | None = None
