@@ -6,6 +6,13 @@ import {PlaybackFSM} from './playback_fsm.js';
 import {detectDefaultProfileName, resolveProfile} from './profiles.js';
 import {MoqLiveTransport} from './transport_moq.js';
 
+// Resolve page-relative sources before the worker fetches them relative to decoder.js.
+function assetUrl(src) {
+  if (!src) return src;
+  const base = globalThis.document?.baseURI;
+  return base ? new URL(String(src), base).href : String(src);
+}
+
 function clampNum(v, lo, hi, fallback) {
   const n = Number(v);
   if (!Number.isFinite(n)) return fallback;
@@ -169,14 +176,14 @@ export class NmrPlayer {
     this._worker = new this._WorkerCtor(this.workerUrl, {type: 'module'});
     this._worker.onmessage = ({data}) => this._onWorkerMessage(data);
     this._worker.onerror = (err) => {
-      this._emit('error', {message: err?.message || 'Decoder worker error'});
+      this._emit('error', {message: err?.message || 'Decoder worker failed. Serve the full site over HTTP or HTTPS.'});
     };
     if (!this._initialized) {
       this._initialized = true;
       this._worker.postMessage({
         type: 'init',
-        url: this.modelUrl,
-        nativeUrl: this.nativeModelUrl,
+        url: assetUrl(this.modelUrl),
+        nativeUrl: assetUrl(this.nativeModelUrl),
         profile: this.fsm.profile.name,
         accelMode: this.accelMode,
       });
@@ -211,7 +218,9 @@ export class NmrPlayer {
     }
     if (msg.type === 'progressive' || msg.type === 'loaded' || msg.type === 'prepared' || msg.type === 'morphed') {
       if (msg.reqId != null && msg.reqId !== this._requestId) return;
-      const clip = msg.clip || {
+      // A prepared edit reports the expanded chunk count. Scale the original
+      // frame count once and retain the actual source dimensions and rate.
+      const clip = msg.clip || (msg.type === 'prepared' && this.fsm.active) || {
         width: msg.width || 832,
         height: msg.height || 480,
         fps: msg.fps || 16,
@@ -245,7 +254,7 @@ export class NmrPlayer {
       this._pumpStatic();
       return;
     }
-    if (msg.type === 'frames' || msg.type === 'stale') {
+    if (msg.type === 'frames' || msg.type === 'stale' || (msg.type === 'error' && msg.id != null)) {
       const res = this.fsm.onStepResponse(msg);
       this._postRecycled(res.recycled);
       if (res.action === 'error') {
@@ -258,6 +267,7 @@ export class NmrPlayer {
       return;
     }
     if (msg.type === 'load_error') {
+      if (msg.reqId != null && msg.reqId !== this._requestId) return;
       const {recycled} = this.fsm.onLoadError();
       this._postRecycled(recycled);
       this._emit('error', {message: msg.message || 'Load failed'});
@@ -388,7 +398,7 @@ export class NmrPlayer {
   async load(src, {name = null, bytes = null} = {}) {
     this.disconnectLive();
     const worker = this._ensureWorker();
-    const resolvedSrc = String(src);
+    const resolvedSrc = assetUrl(src);
     const clipKey = name || resolvedSrc.split('/').pop() || 'clip.nmrl';
     this._streamName = clipKey;
     const reqId = ++this._requestId;
@@ -438,8 +448,8 @@ export class NmrPlayer {
     const streamId = this.fsm.beginPrepare();
     const recycled = this.fsm.resetSession({clearStream: true, phase: 'loading', started: this._now()});
     this._postRecycled(recycled);
-    const a = {key: keyA, url: String(srcA)};
-    const b = {key: keyB, url: String(srcB)};
+    const a = {key: keyA, url: assetUrl(srcA)};
+    const b = {key: keyB, url: assetUrl(srcB)};
     if (Number.isFinite(bytesA) && bytesA > 0) a.bytes = Math.trunc(bytesA);
     if (Number.isFinite(bytesB) && bytesB > 0) b.bytes = Math.trunc(bytesB);
     worker.postMessage({

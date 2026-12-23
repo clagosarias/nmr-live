@@ -1,9 +1,10 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>NMR Live — &lt;nmr-video&gt; Embed Demo</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NMR Live · Video embed</title>
+  <link rel="icon" href="data:,">
   <style>
     body {
       margin: 0;
@@ -14,9 +15,10 @@
     }
     main { max-width: 860px; margin: 0 auto; display: grid; gap: 20px; }
     h1 { margin: 0; font-size: 22px; }
-    p { margin: 0; color: #94a3b8; font-size: 14px; line-height: 1.5; }
+    p { margin: 0; color: #b7c6db; font-size: 14px; line-height: 1.5; }
+    a, summary { color: #7dd3fc; cursor: pointer; }
     nmr-video { width: 100%; aspect-ratio: 832 / 480; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45); }
-    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
     input, button {
       background: #111827;
       border: 1px solid #334155;
@@ -25,48 +27,79 @@
       padding: 8px 12px;
       font-size: 13px;
     }
-    input { flex: 1; min-width: 240px; }
-    button { cursor: pointer; font-weight: 600; background: #0284c7; border-color: #38bdf8; }
+    input { flex: 1 1 240px; min-width: 0; }
+    button { cursor: pointer; font-weight: 600; background: #0369a1; border-color: #38bdf8; }
+    button:disabled { opacity: 0.6; cursor: default; }
   </style>
 </head>
 <body>
   <main>
-    <h1>&lt;nmr-video&gt; — 5-Line Generative Latent Video Embed</h1>
-    <p>Static <code>.nmrl</code> clips decode locally in WebAssembly SIMD128 + WebGPU INT8 with zero server pixels, or connect directly to <code>nmr-live serve-remote</code> for live steerable MoQ/HTTP streaming.</p>
+    <h1>Alpine Lake · &lt;nmr-video&gt;</h1>
+    <p>Your browser turns this <code>.nmrl</code> file into video. Once playback starts, try 2x slow motion or HD.</p>
 
-    <nmr-video
-      id="player"
-      src="./demos/alpine_lake.nmrl"
-      poster="./demos/alpine_lake.jpg"
-      slowmo="1"
-      interp="mc-slerp"
-      contrast="1.0"
-      warmth="0.0"
-      autoplay
-      loop
-      controls>
-    </nmr-video>
+    <nmr-video src="./demos/alpine_lake.nmrl" poster="./demos/alpine_lake.jpg"
+               autoplay loop controls></nmr-video>
 
-    <div class="row">
-      <input id="liveUrl" type="url" placeholder="http://127.0.0.1:8766 (nmr-live serve-remote)" />
-      <button id="connectBtn" type="button">Connect Live</button>
-      <input id="steerPrompt" type="text" placeholder="Steer prompt (e.g. emerald aurora at midnight)" />
-      <button id="steerBtn" type="button">Steer</button>
-    </div>
+    <p id="status" role="status">Loading the clip and decoder…</p>
+    <p><a href="./">Open Studio</a> · <a href="https://github.com/clagosarias/nmr-live/blob/main/docs/PLAYER_SDK.md">Embed this player</a></p>
+
+    <details>
+      <summary>Connect a live stream</summary>
+      <form class="row" id="connect">
+        <input id="liveUrl" type="url" aria-label="Live server URL" placeholder="http://127.0.0.1:8766" required>
+        <button>Connect Live</button>
+      </form>
+      <form class="row" id="steer">
+        <input id="steerPrompt" aria-label="Steering prompt" placeholder="Emerald aurora at midnight" required>
+        <button disabled>Steer</button>
+      </form>
+      <p id="liveStatus" role="status">Start a local bridge with <code>nmr-live serve-remote</code>. Steering requires a generator that responds to prompts.</p>
+    </details>
   </main>
 
   <script type="module">
     import './src/index.js';
 
-    const el = document.getElementById('player');
-    document.getElementById('connectBtn').addEventListener('click', () => {
-      const url = document.getElementById('liveUrl').value.trim();
-      if (url) el.setAttribute('live-url', url);
+    const el = document.querySelector('nmr-video');
+    const status = document.getElementById('status');
+    const liveStatus = document.getElementById('liveStatus');
+    const steer = document.querySelector('#steer button');
+    el.addEventListener('nmr-ready', ({detail}) => {
+      status.textContent = detail.gpu ? detail.backend : 'CPU fallback · The first frames can take several seconds. Try a WebGPU browser for faster playback.';
     });
-    document.getElementById('steerBtn').addEventListener('click', async () => {
+    el.addEventListener('nmr-error', () => {
+      if (el.hasAttribute('live-url')) {
+        liveStatus.textContent = 'Check the live server URL and reconnect.';
+        steer.disabled = true;
+      }
+    });
+    el.addEventListener('nmr-loaded', ({detail}) => {
+      if (!detail.live) return;
+      liveStatus.textContent = 'Connected via ' + el.stats.transportMode;
+      steer.disabled = false;
+    });
+    el.addEventListener('nmr-ended', () => {
+      liveStatus.textContent = 'Stream ended.';
+      steer.disabled = true;
+    });
+    document.getElementById('connect').onsubmit = event => {
+      event.preventDefault();
+      steer.disabled = true;
+      liveStatus.textContent = 'Connecting…';
+      el.removeAttribute('live-url');
+      el.setAttribute('live-url', document.getElementById('liveUrl').value.trim());
+    };
+    document.getElementById('steer').onsubmit = async event => {
+      event.preventDefault();
       const prompt = document.getElementById('steerPrompt').value.trim();
-      if (prompt) await el.steer(prompt);
-    });
+      if (!prompt) return;
+      try {
+        await el.steer(prompt);
+        liveStatus.textContent = 'Prompt sent.';
+      } catch (error) {
+        liveStatus.textContent = error.message || 'Check the live connection and try again.';
+      }
+    };
   </script>
 </body>
 </html>

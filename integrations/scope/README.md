@@ -4,22 +4,24 @@ Stream live 16-channel Wan-compatible latents directly from **Daydream Scope**, 
 
 ## Install (Slim Cloud Host SDK)
 
-Core `nmr-live` requires **only `numpy` + a C99 compiler** (no `mlx`, `opencv-python`, `zstandard`, or duplicate `torch` installs):
+Use Python 3.11 or later and a C99 compiler. Install from source in your generator environment. The core only adds NumPy. Run the example from the repository root so Python can import the `integrations` directory.
 
-```bash
-pip install nmr-live
-# Optional: enable WebTransport / Media over QUIC (MoQ) progressive tracks
-pip install "nmr-live[remote]"
+```sh
+git clone https://github.com/clagosarias/nmr-live.git
+cd nmr-live
+python -m pip install -e .
+# Optional WebTransport and Media over QUIC support
+python -m pip install -e ".[remote]"
 ```
 
-## 3-Line Integration (Krea Realtime 14B / LongLive / Daydream Scope)
+## Connect a generator
 
 Tap the denoised latent block `[1, 16, T_b, H, W]` (PyTorch `Tensor` on CUDA/CPU or NumPy array) right before the server's `vae.decode(...)` call and skip the VAE entirely:
 
 ```python
 from integrations.scope.nmr_scope_sink import NmrScopeSink
 
-with NmrScopeSink(rgb_size=(832, 480), fps=16, quality=3, port=8766, moq_port=8767) as sink:
+with NmrScopeSink(rgb_size=(832, 480), fps=16, quality=3, host="127.0.0.1", port=8766) as sink:
     for z_block in generator_loop():
         # Optional: poll live prompt / camera-action steers from browser clients
         if (steer := sink.poll_steer()) is not None:
@@ -33,10 +35,10 @@ Test or serve any `.nmrl` clip, synthetic steer-reactive stream, or custom Pytho
 
 ```bash
 # Replay a clip as a live NMR2.5 progressive stream (zero GPU required)
-nmr-live serve-remote --source replay --clip assets/demos/alpine_lake.nmrl --port 8766 --loop
+nmr-live serve-remote --host 127.0.0.1 --source replay --clip assets/demos/alpine_lake.nmrl --port 8766 --loop
 
 # Serve a custom Krea / LongLive generator factory
-nmr-live serve-remote --source my_gpu_runner:iter_wan_blocks --width 832 --height 480 --port 8766 --moq-port 8767
+nmr-live serve-remote --host 127.0.0.1 --source my_gpu_runner:iter_wan_blocks --width 832 --height 480 --port 8766 --moq-port 8767
 ```
 
 ## Exposed Endpoints (CORS-Enabled)

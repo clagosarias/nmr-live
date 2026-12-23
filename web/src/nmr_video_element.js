@@ -58,6 +58,19 @@ const SHADOW_TEMPLATE = `
     pointer-events: none;
   }
   img.poster[hidden] { display: none; }
+  [role="alert"] {
+    position: absolute;
+    inset: 8px 8px auto;
+    max-height: 65%;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    padding: 10px 12px;
+    background: #450a0a;
+    color: #fee2e2;
+    border-radius: 6px;
+    font-size: 14px;
+    line-height: 1.4;
+  }
   .controls {
     position: absolute;
     left: 8px;
@@ -98,11 +111,14 @@ const SHADOW_TEMPLATE = `
     font-size: 10.5px;
     color: #94a3b8;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 </style>
 <div class="stage">
   <canvas></canvas>
   <img class="poster" alt="" hidden />
+  <div role="alert" hidden></div>
   <div class="controls" hidden>
     <button type="button" data-action="play">Pause</button>
     <input type="range" min="0" max="0" value="0" data-action="seek" aria-label="Seek frame" />
@@ -129,6 +145,7 @@ export function createNmrVideoElementClass(BaseHTMLElement, {PlayerCtor = NmrPla
       }
       this._canvas = this._shadow?.querySelector?.('canvas') || null;
       this._posterEl = this._shadow?.querySelector?.('img.poster') || null;
+      this._errorEl = this._shadow?.querySelector?.('[role="alert"]') || null;
       this._controlsEl = this._shadow?.querySelector?.('.controls') || null;
       this._playBtn = this._shadow?.querySelector?.('[data-action="play"]') || null;
       this._seekEl = this._shadow?.querySelector?.('[data-action="seek"]') || null;
@@ -157,6 +174,10 @@ export function createNmrVideoElementClass(BaseHTMLElement, {PlayerCtor = NmrPla
     }
 
     _dispatch(name, detail) {
+      if (name === 'nmr-error' && this._errorEl) {
+        this._errorEl.textContent = detail?.message || 'Playback failed. Reload the player and try again.';
+        this._errorEl.hidden = false;
+      }
       if (typeof this.dispatchEvent !== 'function') return;
       const EventCtor = typeof CustomEvent !== 'undefined'
         ? CustomEvent
@@ -186,6 +207,7 @@ export function createNmrVideoElementClass(BaseHTMLElement, {PlayerCtor = NmrPla
       for (const evt of ['ready', 'loaded', 'prepared', 'frame', 'steer', 'transport', 'play', 'pause', 'ended', 'error']) {
         this._player.on(evt, (detail) => {
           if (evt === 'frame') {
+            if (this._errorEl && !this._errorEl.hidden) this._errorEl.hidden = true;
             if (this._posterEl) this._posterEl.hidden = true;
             if (this._seekEl && detail.totalFrames) {
               this._seekEl.max = String(Math.max(0, detail.totalFrames - 1));
@@ -206,9 +228,9 @@ export function createNmrVideoElementClass(BaseHTMLElement, {PlayerCtor = NmrPla
       return this._player;
     }
 
-    _syncChrome() {
+    _syncChrome(showPoster = false) {
       if (this._controlsEl) this._controlsEl.hidden = !this.hasAttribute('controls');
-      if (this._posterEl) {
+      if (showPoster && this._posterEl) {
         const poster = this.getAttribute('poster');
         if (poster) {
           this._posterEl.src = poster;
@@ -229,7 +251,7 @@ export function createNmrVideoElementClass(BaseHTMLElement, {PlayerCtor = NmrPla
 
     connectedCallback() {
       this._mounted = true;
-      this._syncChrome();
+      this._syncChrome(true);
       const player = this._ensurePlayer();
       const liveUrl = this.getAttribute('live-url');
       const src = this.getAttribute('src');
@@ -247,7 +269,7 @@ export function createNmrVideoElementClass(BaseHTMLElement, {PlayerCtor = NmrPla
 
     attributeChangedCallback(name, oldVal, newVal) {
       if (oldVal === newVal) return;
-      this._syncChrome();
+      this._syncChrome(name === 'poster' || name === 'src' || name === 'live-url');
       if (!this._mounted || !this._player) return;
       if (name === 'src' && newVal) {
         this._player.load(newVal).catch(err => this._dispatch('nmr-error', {message: err?.message || String(err)}));

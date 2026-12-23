@@ -12,23 +12,20 @@ A completely static, zero-backend browser player for `.nmrl` generative latent s
 
 ## Build & Local Preview
 
-From the repository root (with the Python project environment active), install the static build tools once:
+Start with a source checkout and a C99 compiler. The commands below use Python 3.11 on macOS with Homebrew. On Linux, install Node.js with npm and activate Emscripten first, as in the [Pages workflow](../.github/workflows/pages.yml).
 
 ```sh
-brew install emscripten
-.venv/bin/python -m pip install onnx==1.24.0 onnxscript==0.7.2 onnxruntime==1.32.0
-```
-
-You also need Node/npm, `curl`, a native C compiler, and the project's Python dependencies (tested with Node 25, Emscripten 7.0.5, Python 3.11, and PyTorch 2.16.0; see [.github/workflows/pages.yml](../.github/workflows/pages.yml) for the pinned CPU-only Linux build).
-
-Build the static bundle and preview it locally:
-
-```sh
+git clone https://github.com/clagosarias/nmr-live.git
+cd nmr-live
+brew install emscripten node
+python3.11 -m venv .venv
+. .venv/bin/activate
+python -m pip install -e ".[bench]" torch==2.16.0 safetensors==0.8.0 onnx==1.24.0 onnxscript==0.7.2 onnxruntime==1.32.0
 web/build_site.sh
-.venv/bin/python -m http.server --bind 127.0.0.1 -d site 8790
+python -m http.server --bind 127.0.0.1 -d site 8790
 ```
 
-Open **http://127.0.0.1:8790/** in Chrome, Edge, or another WebGPU-capable browser. *(Serve over `localhost` or `HTTPS` for WebGPU and CacheStorage; opening `index.html` via `file://` blocks ES module and WASM fetches.)*
+Open [Studio](http://127.0.0.1:8790/) or [the standalone embed](http://127.0.0.1:8790/embed.html). Follow the [SDK quickstart](../docs/PLAYER_SDK.md) to add a player to another page. Serve files over localhost or HTTPS for the worker and WebGPU.
 
 `web/build_site.sh` compiles the WASM codec, verifies the pinned `LightTAE v2` checkpoint SHA-256 (downloading only `lighttaew2_1_v2.safetensors` into `.cache/models/lightvae/` if missing), exports both `lighttae_v2_int8.bin` (native WebGPU) and `lighttae_v2_fp16.onnx` (lazy ORT fallback), installs locked web dependencies, renders the six first-frame poster JPEGs, and stages the complete site into `site/`. Override `PYTHON` if not using `.venv/bin/python`. Both `web/build/` and `site/` are generated and gitignored.
 
@@ -53,11 +50,22 @@ Open **http://127.0.0.1:8790/** in Chrome, Edge, or another WebGPU-capable brows
 
 ## Verification
 
+Run the browser integration check against the local server from a second terminal at the repository root. Chromium checks the first frame, a missing clip and recovery. CI runs these checks under `/nmr-live/` on pull requests and before deployment.
+
 ```sh
+npm --prefix web ci --ignore-scripts
+web/node_modules/.bin/playwright install --only-shell chromium
+node web/test_embed.mjs
+```
+
+The Python suite needs the development extra. The two optional decoder comparisons require MLX on Apple Silicon.
+
+```sh
+.venv/bin/python -m pip install -e ".[dev]"
 .venv/bin/python -m pytest tests -q
 node web/lint_wgsl.mjs
-node web/test_runtime.mjs
 web/build_wasm.sh
+node web/test_runtime.mjs
 node web/test_wasm_parity.mjs
 .venv/bin/python scripts/export_lighttae_onnx.py --verify
 .venv/bin/python scripts/export_lighttae_int8.py --verify

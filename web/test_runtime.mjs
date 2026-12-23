@@ -590,6 +590,27 @@ assert.equal(phonePolicy.outputBufferBytes(100), 100 * 4);
     redraw(hd) { drawn.push({redraw: true, hd}); },
   });
 
+  // The embed lives at /nmr-live/embed.html but its worker lives in /nmr-live/src/.
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const embed = new sdk.NmrPlayer({
+    WorkerCtor: MockWorker, modelUrl: './models/decoder.onnx', nativeModelUrl: '/model.bin',
+  });
+  try {
+    globalThis.document = {baseURI: 'https://example.org/nmr-live/embed.html'};
+    await embed.load('./demos/alpine_lake.nmrl');
+    assert.equal(posted[0].url, 'https://example.org/nmr-live/models/decoder.onnx');
+    assert.equal(posted[0].nativeUrl, 'https://example.org/model.bin');
+    assert.equal(posted.at(-1).url, 'https://example.org/nmr-live/demos/alpine_lake.nmrl');
+    await embed.morph('demos/a.nmrl', 'https://cdn.example.org/b.nmrl');
+    assert.equal(posted.at(-1).a.url, 'https://example.org/nmr-live/demos/a.nmrl');
+    assert.equal(posted.at(-1).b.url, 'https://cdn.example.org/b.nmrl');
+  } finally {
+    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+    else delete globalThis.document;
+    embed.destroy();
+    posted.length = 0;
+  }
+
   // Static clip lifecycle: load -> ready -> prepared -> frames -> seek -> slowMo -> grade -> HD
   let lastWorker = null;
   class TrackingWorker extends MockWorker {
@@ -645,6 +666,13 @@ assert.equal(phonePolicy.outputBufferBytes(100), 100 * 4);
   player.setGrade({contrast: 1.25, warmth: -0.1});
   assert.equal(posted[posted.length - 1].type, 'prepare');
   assert.ok(Math.abs(posted[posted.length - 1].contrast - 1.25) < 1e-6);
+
+  const errors = [];
+  player.on('error', ({message}) => errors.push(message));
+  lastWorker.emit({type: 'load_error', reqId: posted[1].reqId, message: 'obsolete request'});
+  lastWorker.emit({type: 'error', id: player.fsm.id, message: 'Decode failed'});
+  assert.deepEqual(errors, ['Decode failed']);
+  assert.equal(player.fsm.phase, 'error');
 
   // Live connectLive() + MoQ/HTTP discovery + steer() + maxTier
   const liveSteers = [];
@@ -790,7 +818,7 @@ assert.equal(phonePolicy.outputBufferBytes(100), 100 * 4);
     });
     globalThis.fetch = async (url) => {
       const u = String(url);
-      if (u.endsWith('alpine_lake.nmrl')) {
+      if (u === '/demos/alpine_lake.nmrl') {
         return {ok: true, body: makeChunkedStream(bytesA, 16384)};
       }
       if (u.endsWith('bioluminescent_waves.nmrl')) {
@@ -842,6 +870,12 @@ assert.equal(phonePolicy.outputBufferBytes(100), 100 * 4);
       assert.ok(loadedEv, 'NmrPlayer.load() must emit loaded event');
       assert.equal(loadedEv[1].clip.bytes, bytesA.byteLength);
       assert.equal(loadedEv[1].clip.chunks, 17);
+
+      // A cached basename must not mask a broken URL in another directory.
+      await realPlayer.load('/missing/alpine_lake.nmrl');
+      await workerRef.store.workChain;
+      assert.equal(realEvents.at(-1)[0], 'error');
+      assert.match(realEvents.at(-1)[1].message, /HTTP 404/);
 
       // Morph WITHOUT supplying bytes (regression test for LatentStore.handleMorph schema)
       realEvents.length = 0;

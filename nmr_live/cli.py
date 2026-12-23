@@ -1,7 +1,7 @@
 """Unified CLI for NMR Live: setup, live causal streaming, cloud remote bridge, morphing, codec, and studio player.
 
 Heavy MLX / OpenCV / PyTorch submodules are imported lazily inside each subcommand
-so slim core installs (`pip install nmr-live`, requiring only `numpy` + C99) can run
+so slim core installs (`pip install -e .`, requiring only `numpy` + C99) can run
 `nmr-live --help` and `nmr-live serve-remote` without client/decoder dependencies.
 """
 
