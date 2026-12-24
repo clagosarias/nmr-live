@@ -916,7 +916,8 @@ def estimate_adaptive_mc_c(
     lam_mv: float = 0.04,
     subpel_scale: int = 2,
     obmc: bool = False,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    return_pred: bool = True,
+) -> tuple[np.ndarray | None, np.ndarray, np.ndarray, np.ndarray]:
     """Run exact C99 adaptive 8x8 -> 4x4 half-pel or quarter-pel motion estimation on CPU."""
     scale = int(subpel_scale)
     if scale not in (2, 4):
@@ -931,7 +932,7 @@ def estimate_adaptive_mc_c(
     c, h, w = (int(prev_f.shape[0]), int(prev_f.shape[1]), int(prev_f.shape[2]))
     gh8, gw8 = (h + 7) // 8, (w + 7) // 8
 
-    pred = np.empty((c, h, w), dtype=np.float32)
+    pred: np.ndarray | None = np.empty((c, h, w), dtype=np.float32) if return_pred else None
     mvs_8 = np.empty((gh8, gw8, 2), dtype=np.int8)
     split_flags = np.empty((gh8, gw8), dtype=np.int8)
     sub_buf = np.empty((gh8 * gw8 * 4, 2), dtype=np.int8)
@@ -948,7 +949,7 @@ def estimate_adaptive_mc_c(
             float(lam_mv),
             scale,
             1 if obmc else 0,
-            pred.ctypes.data,
+            pred.ctypes.data if pred is not None else None,
             mvs_8.ctypes.data,
             split_flags.ctypes.data,
             sub_buf.ctypes.data,
