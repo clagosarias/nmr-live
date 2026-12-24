@@ -1264,13 +1264,13 @@ NMR_API int32_t nmr_dequantize_v2_blocks(
  *   s_d8_even_t[n] = { s_d8[0][n], s_d8[2][n], s_d8[4][n], s_d8[6][n] }
  *   s_d8_odd_t[n]  = { s_d8[1][n], s_d8[3][n], s_d8[5][n], s_d8[7][n] }
  */
-static const float s_d8_even_t[4][4] = {
+const float s_d8_even_t[4][4] = {
     { 0x1.6a09e6p-2f,  0x1.d906bcp-2f,  0x1.6a09e6p-2f,  0x1.87de2ap-3f},
     { 0x1.6a09e6p-2f,  0x1.87de2ap-3f, -0x1.6a09e6p-2f, -0x1.d906bcp-2f},
     { 0x1.6a09e6p-2f, -0x1.87de2ap-3f, -0x1.6a09e6p-2f,  0x1.d906bcp-2f},
     { 0x1.6a09e6p-2f, -0x1.d906bcp-2f,  0x1.6a09e6p-2f, -0x1.87de2ap-3f},
 };
-static const float s_d8_odd_t[4][4] = {
+const float s_d8_odd_t[4][4] = {
     { 0x1.f6297cp-2f,  0x1.a9b662p-2f,  0x1.1c73b4p-2f,  0x1.8f8b84p-4f},
     { 0x1.a9b662p-2f, -0x1.8f8b84p-4f, -0x1.f6297cp-2f, -0x1.1c73b4p-2f},
     { 0x1.1c73b4p-2f, -0x1.f6297cp-2f,  0x1.8f8b84p-4f,  0x1.a9b662p-2f},
@@ -1279,63 +1279,7 @@ static const float s_d8_odd_t[4][4] = {
 #endif
 
 void dct8_1d_fwd(const float x[8], float y[8]) {
-#if defined(__AVX2__)
-    __m128 lo = _mm_loadu_ps(x);
-    __m128 hi = _mm_permute_ps(_mm_loadu_ps(x + 4), _MM_SHUFFLE(0, 1, 2, 3));
-    __m128 s = _mm_add_ps(lo, hi);
-    __m128 d = _mm_sub_ps(lo, hi);
-
-    __m128 ye = _mm_mul_ps(_mm_loadu_ps(s_d8_even_t[0]), _mm_permute_ps(s, _MM_SHUFFLE(0, 0, 0, 0)));
-    __m128 yo = _mm_mul_ps(_mm_loadu_ps(s_d8_odd_t[0]),  _mm_permute_ps(d, _MM_SHUFFLE(0, 0, 0, 0)));
-    ye = MC_FMADD_PS128(_mm_loadu_ps(s_d8_even_t[1]), _mm_permute_ps(s, _MM_SHUFFLE(1, 1, 1, 1)), ye);
-    yo = MC_FMADD_PS128(_mm_loadu_ps(s_d8_odd_t[1]),  _mm_permute_ps(d, _MM_SHUFFLE(1, 1, 1, 1)), yo);
-    ye = MC_FMADD_PS128(_mm_loadu_ps(s_d8_even_t[2]), _mm_permute_ps(s, _MM_SHUFFLE(2, 2, 2, 2)), ye);
-    yo = MC_FMADD_PS128(_mm_loadu_ps(s_d8_odd_t[2]),  _mm_permute_ps(d, _MM_SHUFFLE(2, 2, 2, 2)), yo);
-    ye = MC_FMADD_PS128(_mm_loadu_ps(s_d8_even_t[3]), _mm_permute_ps(s, _MM_SHUFFLE(3, 3, 3, 3)), ye);
-    yo = MC_FMADD_PS128(_mm_loadu_ps(s_d8_odd_t[3]),  _mm_permute_ps(d, _MM_SHUFFLE(3, 3, 3, 3)), yo);
-
-    _mm_storeu_ps(y,     _mm_unpacklo_ps(ye, yo));
-    _mm_storeu_ps(y + 4, _mm_unpackhi_ps(ye, yo));
-#elif defined(__ARM_NEON)
-    float32x4_t lo = vld1q_f32(x);
-    float32x4_t hi = vld1q_f32(x + 4);
-    float32x4_t hi_rev = vrev64q_f32(hi);
-    hi_rev = vcombine_f32(vget_high_f32(hi_rev), vget_low_f32(hi_rev));
-    float32x4_t s = vaddq_f32(lo, hi_rev);
-    float32x4_t d = vsubq_f32(lo, hi_rev);
-
-    float32x4_t ye = vmulq_n_f32(vld1q_f32(s_d8_even_t[0]), vgetq_lane_f32(s, 0));
-    float32x4_t yo = vmulq_n_f32(vld1q_f32(s_d8_odd_t[0]),  vgetq_lane_f32(d, 0));
-    ye = MC_NEON_FMA(ye, vld1q_f32(s_d8_even_t[1]), vdupq_n_f32(vgetq_lane_f32(s, 1)));
-    yo = MC_NEON_FMA(yo, vld1q_f32(s_d8_odd_t[1]),  vdupq_n_f32(vgetq_lane_f32(d, 1)));
-    ye = MC_NEON_FMA(ye, vld1q_f32(s_d8_even_t[2]), vdupq_n_f32(vgetq_lane_f32(s, 2)));
-    yo = MC_NEON_FMA(yo, vld1q_f32(s_d8_odd_t[2]),  vdupq_n_f32(vgetq_lane_f32(d, 2)));
-    ye = MC_NEON_FMA(ye, vld1q_f32(s_d8_even_t[3]), vdupq_n_f32(vgetq_lane_f32(s, 3)));
-    yo = MC_NEON_FMA(yo, vld1q_f32(s_d8_odd_t[3]),  vdupq_n_f32(vgetq_lane_f32(d, 3)));
-
-    float32x4x2_t zipped = vzipq_f32(ye, yo);
-    vst1q_f32(y,     zipped.val[0]);
-    vst1q_f32(y + 4, zipped.val[1]);
-#else
-    const float s0 = x[0] + x[7];
-    const float s1 = x[1] + x[6];
-    const float s2 = x[2] + x[5];
-    const float s3 = x[3] + x[4];
-    const float d0 = x[0] - x[7];
-    const float d1 = x[1] - x[6];
-    const float d2 = x[2] - x[5];
-    const float d3 = x[3] - x[4];
-
-    y[0] = s_d8[0][0] * (s0 + s1 + s2 + s3);
-    y[2] = s_d8[2][0] * s0 + s_d8[2][1] * s1 + s_d8[2][2] * s2 + s_d8[2][3] * s3;
-    y[4] = s_d8[4][0] * s0 + s_d8[4][1] * s1 + s_d8[4][2] * s2 + s_d8[4][3] * s3;
-    y[6] = s_d8[6][0] * s0 + s_d8[6][1] * s1 + s_d8[6][2] * s2 + s_d8[6][3] * s3;
-
-    y[1] = s_d8[1][0] * d0 + s_d8[1][1] * d1 + s_d8[1][2] * d2 + s_d8[1][3] * d3;
-    y[3] = s_d8[3][0] * d0 + s_d8[3][1] * d1 + s_d8[3][2] * d2 + s_d8[3][3] * d3;
-    y[5] = s_d8[5][0] * d0 + s_d8[5][1] * d1 + s_d8[5][2] * d2 + s_d8[5][3] * d3;
-    y[7] = s_d8[7][0] * d0 + s_d8[7][1] * d1 + s_d8[7][2] * d2 + s_d8[7][3] * d3;
-#endif
+    dct8_1d_fwd_inline(x, y);
 }
 #endif
 
@@ -1448,8 +1392,14 @@ static inline int idct8_ac_is_zero(const float * restrict src) {
 }
 
 #if !defined(NMR_DECODER_ONLY)
+static inline int32_t reflect_block_idx(int32_t k, int32_t n) {
+    int32_t period = 2 * n;
+    int32_t t = k % period;
+    return (t < n) ? t : (period - 1 - t);
+}
+
 /* Forward orthonormal 8x8 2D DCT from `[c, h, w]` float32 into `[c, bh, bw, 8, 8]`
- * with fused edge-clamped padding for non-multiple-of-8 dimensions.
+ * with fused per-block periodic symmetric padding for non-multiple-of-8 dimensions.
  */
 typedef struct {
     const float *x_chw;
@@ -1490,15 +1440,17 @@ static void nmr_dct8_2d_worker(int tid, int nt, void *arg) {
                         dct8_1d_fwd(plane + (size_t)(y0 + r) * (size_t)w + (size_t)x0, tmp[r]);
                     }
                 } else {
+                    const int32_t r_lim = y_full ? 8 : (h - y0);
+                    const int32_t c_lim = x_full ? 8 : (w - x0);
                     for (int r = 0; r < 8; ++r) {
-                        int32_t ry = (y0 + r < h) ? (y0 + r) : (h - 1);
+                        int32_t ry = y0 + (y_full ? (int32_t)r : reflect_block_idx((int32_t)r, r_lim));
                         const float *prow = plane + (size_t)ry * (size_t)w;
                         float row_in[8];
                         if (x_full) {
                             memcpy(row_in, prow + x0, 8u * sizeof(float));
                         } else {
                             for (int col = 0; col < 8; ++col) {
-                                int32_t cx = (x0 + col < w) ? (x0 + col) : (w - 1);
+                                int32_t cx = x0 + reflect_block_idx((int32_t)col, c_lim);
                                 row_in[col] = prow[cx];
                             }
                         }
