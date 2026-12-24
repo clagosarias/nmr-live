@@ -320,6 +320,84 @@ static inline void mc_obmc_apply_h_side_h2_interior(
     const uint8_t *ry,
     uint8_t mode
 ) {
+#if defined(MC_HAS_SIMD_F32X4)
+    if (mode <= 3u) {
+        const float *r0_0 = prev_plane + (size_t)y0[0] * (size_t)w;
+        const float *r0_1 = prev_plane + (size_t)y0[1] * (size_t)w;
+        const float *r0_2 = prev_plane + (size_t)y0[2] * (size_t)w;
+        const float *r0_3 = prev_plane + (size_t)y0[3] * (size_t)w;
+        mc_f32x4_t v_nba;
+        mc_f32x4_t v_nbb;
+
+        if (mode == 0u) {
+            v_nba = mc_f32x4_set(r0_0[xa0], r0_1[xa0], r0_2[xa0], r0_3[xa0]);
+            v_nbb = mc_f32x4_set(r0_0[xb0], r0_1[xb0], r0_2[xb0], r0_3[xb0]);
+        } else if (mode == 1u) {
+            mc_f32x4_t v_half = mc_f32x4_splat(0.5f);
+            mc_f32x4_t v_a0 = mc_f32x4_set(r0_0[xa0], r0_1[xa0], r0_2[xa0], r0_3[xa0]);
+            mc_f32x4_t v_a1 = mc_f32x4_set(r0_0[xa1], r0_1[xa1], r0_2[xa1], r0_3[xa1]);
+            mc_f32x4_t v_b0 = mc_f32x4_set(r0_0[xb0], r0_1[xb0], r0_2[xb0], r0_3[xb0]);
+            mc_f32x4_t v_b1 = mc_f32x4_set(r0_0[xb1], r0_1[xb1], r0_2[xb1], r0_3[xb1]);
+            v_nba = mc_f32x4_mul(v_half, mc_f32x4_add(v_a0, v_a1));
+            v_nbb = mc_f32x4_mul(v_half, mc_f32x4_add(v_b0, v_b1));
+        } else if (mode == 2u) {
+            const float *r1_0 = prev_plane + (size_t)y1[0] * (size_t)w;
+            const float *r1_1 = prev_plane + (size_t)y1[1] * (size_t)w;
+            const float *r1_2 = prev_plane + (size_t)y1[2] * (size_t)w;
+            const float *r1_3 = prev_plane + (size_t)y1[3] * (size_t)w;
+            mc_f32x4_t v_half = mc_f32x4_splat(0.5f);
+            mc_f32x4_t v_a0 = mc_f32x4_set(r0_0[xa0], r0_1[xa0], r0_2[xa0], r0_3[xa0]);
+            mc_f32x4_t v_a1 = mc_f32x4_set(r1_0[xa0], r1_1[xa0], r1_2[xa0], r1_3[xa0]);
+            mc_f32x4_t v_b0 = mc_f32x4_set(r0_0[xb0], r0_1[xb0], r0_2[xb0], r0_3[xb0]);
+            mc_f32x4_t v_b1 = mc_f32x4_set(r1_0[xb0], r1_1[xb0], r1_2[xb0], r1_3[xb0]);
+            v_nba = mc_f32x4_mul(v_half, mc_f32x4_add(v_a0, v_a1));
+            v_nbb = mc_f32x4_mul(v_half, mc_f32x4_add(v_b0, v_b1));
+        } else {
+            const float *r1_0 = prev_plane + (size_t)y1[0] * (size_t)w;
+            const float *r1_1 = prev_plane + (size_t)y1[1] * (size_t)w;
+            const float *r1_2 = prev_plane + (size_t)y1[2] * (size_t)w;
+            const float *r1_3 = prev_plane + (size_t)y1[3] * (size_t)w;
+            mc_f32x4_t v_qtr = mc_f32x4_splat(0.25f);
+            mc_f32x4_t v_a00 = mc_f32x4_set(r0_0[xa0], r0_1[xa0], r0_2[xa0], r0_3[xa0]);
+            mc_f32x4_t v_a01 = mc_f32x4_set(r0_0[xa1], r0_1[xa1], r0_2[xa1], r0_3[xa1]);
+            mc_f32x4_t v_a10 = mc_f32x4_set(r1_0[xa0], r1_1[xa0], r1_2[xa0], r1_3[xa0]);
+            mc_f32x4_t v_a11 = mc_f32x4_set(r1_0[xa1], r1_1[xa1], r1_2[xa1], r1_3[xa1]);
+            mc_f32x4_t v_b00 = mc_f32x4_set(r0_0[xb0], r0_1[xb0], r0_2[xb0], r0_3[xb0]);
+            mc_f32x4_t v_b01 = mc_f32x4_set(r0_0[xb1], r0_1[xb1], r0_2[xb1], r0_3[xb1]);
+            mc_f32x4_t v_b10 = mc_f32x4_set(r1_0[xb0], r1_1[xb0], r1_2[xb0], r1_3[xb0]);
+            mc_f32x4_t v_b11 = mc_f32x4_set(r1_0[xb1], r1_1[xb1], r1_2[xb1], r1_3[xb1]);
+            v_nba = mc_f32x4_mul(v_qtr, mc_f32x4_add(mc_f32x4_add(mc_f32x4_add(v_a00, v_a01), v_a10), v_a11));
+            v_nbb = mc_f32x4_mul(v_qtr, mc_f32x4_add(mc_f32x4_add(mc_f32x4_add(v_b00, v_b01), v_b10), v_b11));
+        }
+
+        float *o0 = out_plane + (size_t)(y_start + 0) * (size_t)w;
+        float *o1 = out_plane + (size_t)(y_start + 1) * (size_t)w;
+        float *o2 = out_plane + (size_t)(y_start + 2) * (size_t)w;
+        float *o3 = out_plane + (size_t)(y_start + 3) * (size_t)w;
+        mc_f32x4_t v_oa = mc_f32x4_set(o0[x_a], o1[x_a], o2[x_a], o3[x_a]);
+        mc_f32x4_t v_ob = mc_f32x4_set(o0[x_b], o1[x_b], o2[x_b], o3[x_b]);
+        mc_f32x4_t v_ra = mc_f32x4_lerp(mc_f32x4_splat(wa_inv), v_oa, mc_f32x4_splat(wa), v_nba);
+        mc_f32x4_t v_rb = mc_f32x4_lerp(mc_f32x4_splat(wb_inv), v_ob, mc_f32x4_splat(wb), v_nbb);
+        float ta[4];
+        float tb[4];
+        mc_f32x4_storeu(ta, v_ra);
+        mc_f32x4_storeu(tb, v_rb);
+        o0[x_a] = ta[0]; o0[x_b] = tb[0];
+        o1[x_a] = ta[1]; o1[x_b] = tb[1];
+        o2[x_a] = ta[2]; o2[x_b] = tb[2];
+        o3[x_a] = ta[3]; o3[x_b] = tb[3];
+        return;
+    }
+    for (int32_t dy = 0; dy < 4; ++dy) {
+        const float *r0 = prev_plane + (size_t)y0[dy] * (size_t)w;
+        const float *r1 = prev_plane + (size_t)y1[dy] * (size_t)w;
+        float *out_row = out_plane + (size_t)(y_start + dy) * (size_t)w;
+        float nba = mc_obmc_sample_h2(r0, r1, xa0, xa1, rxa, ry[dy]);
+        float nbb = mc_obmc_sample_h2(r0, r1, xb0, xb1, rxb, ry[dy]);
+        out_row[x_a] = wa_inv * out_row[x_a] + wa * nba;
+        out_row[x_b] = wb_inv * out_row[x_b] + wb * nbb;
+    }
+#else
     if (mode == 0u) {
         for (int32_t dy = 0; dy < 4; ++dy) {
             const float *r0 = prev_plane + (size_t)y0[dy] * (size_t)w;
@@ -367,6 +445,7 @@ static inline void mc_obmc_apply_h_side_h2_interior(
             out_row[x_b] = wb_inv * out_row[x_b] + wb * nbb;
         }
     }
+#endif
 }
 
 static inline void mc_obmc_apply_v_row_h2(
