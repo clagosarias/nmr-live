@@ -109,6 +109,196 @@ static inline void v3_dc_res_update(v3_ctx_t *ctx, int act, int32_t res) {
     );
 }
 
+static const uint8_t EOB_PT_LUT[64] = {
+    0,
+    1,
+    2, 2,
+    3, 3, 3, 3,
+    4, 4, 4, 4, 4, 4, 4, 4,
+    5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
+    6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6,
+    6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6,
+};
+
+static inline int nmr_ctz_u64(uint64_t u) {
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_ctzll((unsigned long long)u);
+#else
+    int n = 0;
+    while ((u & 1u) == 0u) {
+        u >>= 1;
+        ++n;
+    }
+    return n;
+#endif
+}
+
+typedef struct {
+    int any_dc;
+    int any_ac;
+    int64_t b_nzcnt[N_BANDS];
+    int64_t b_nz_abs[N_BANDS];
+} rdoq_ch_prescan_t;
+
+typedef struct {
+    const int16_t *q_blocks;
+    int32_t channels;
+    int32_t n_blocks;
+    rdoq_ch_prescan_t *out;
+} rdoq_prescan_ctx_t;
+
+#if defined(__AVX2__)
+static inline void rdoq_flush_i32x8_to_i64(__m256i v, int64_t *dst) {
+    int32_t tmp[8];
+    _mm256_storeu_si256((__m256i *)(void *)tmp, v);
+    int64_t sum = 0;
+    for (int i = 0; i < 8; ++i) {
+        sum += (int64_t)tmp[i];
+    }
+    *dst += sum;
+}
+#endif
+
+static void rdoq_prescan_worker(int tid, int nt, void *arg) {
+    const rdoq_prescan_ctx_t *pctx = (const rdoq_prescan_ctx_t *)arg;
+    const int32_t channels = pctx->channels;
+    const int32_t n_blocks = pctx->n_blocks;
+    const int32_t k0 = (int32_t)(((int64_t)tid * (int64_t)channels) / nt);
+    const int32_t k1 = (int32_t)(((int64_t)(tid + 1) * (int64_t)channels) / nt);
+
+#if defined(__AVX2__)
+    const __m256i v_zero = _mm256_setzero_si256();
+    const __m256i v_one = _mm256_set1_epi16(1);
+    const __m256i m0_b1 = _mm256_setr_epi16(0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0);
+    const __m256i m0_b2 = _mm256_setr_epi16(0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0);
+    const __m256i m0_b3 = _mm256_setr_epi16(0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 0, 0);
+    const __m256i m0_b4 = _mm256_setr_epi16(0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1);
+
+    const __m256i m1_b2 = _mm256_setr_epi16(1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0);
+    const __m256i m1_b3 = _mm256_setr_epi16(0, 0, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0);
+    const __m256i m1_b4 = _mm256_setr_epi16(0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1);
+
+    const __m256i m2_b3 = _mm256_setr_epi16(1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0);
+    const __m256i m2_b4 = _mm256_setr_epi16(0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 0, 0);
+    const __m256i m2_b5 = _mm256_setr_epi16(0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1);
+
+    const __m256i m3_b3 = _mm256_setr_epi16(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    const __m256i m3_b4 = _mm256_setr_epi16(0, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0);
+    const __m256i m3_b5 = _mm256_setr_epi16(0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1);
+#endif
+
+    for (int32_t k = k0; k < k1; ++k) {
+        const int16_t *q_ch = pctx->q_blocks + (size_t)k * (size_t)n_blocks * 64u;
+        rdoq_ch_prescan_t *res = &pctx->out[k];
+        int any_dc = 0;
+        int64_t b_nzcnt[N_BANDS] = {0};
+        int64_t b_nz_abs[N_BANDS] = {0};
+
+#if defined(__AVX2__)
+        __m256i acc_cnt[N_BANDS];
+        __m256i acc_abs[N_BANDS];
+        for (int bd = 1; bd < N_BANDS; ++bd) {
+            acc_cnt[bd] = v_zero;
+            acc_abs[bd] = v_zero;
+        }
+        int flush_cnt = 0;
+
+        for (int32_t b = 0; b < n_blocks; ++b) {
+            const int16_t *qblk = q_ch + (size_t)b * 64u;
+            __m256i v0 = _mm256_loadu_si256((const __m256i *)(const void *)(qblk));
+            __m256i v1 = _mm256_loadu_si256((const __m256i *)(const void *)(qblk + 16));
+            __m256i v2 = _mm256_loadu_si256((const __m256i *)(const void *)(qblk + 32));
+            __m256i v3 = _mm256_loadu_si256((const __m256i *)(const void *)(qblk + 48));
+            __m256i any_v = _mm256_or_si256(_mm256_or_si256(v0, v1), _mm256_or_si256(v2, v3));
+            if (_mm256_testz_si256(any_v, any_v)) {
+                continue;
+            }
+            if (qblk[0] != 0) {
+                any_dc = 1;
+            }
+
+            __m256i nz0 = _mm256_andnot_si256(_mm256_cmpeq_epi16(v0, v_zero), v_one);
+            __m256i av0 = _mm256_abs_epi16(v0);
+            acc_cnt[1] = _mm256_add_epi32(acc_cnt[1], _mm256_madd_epi16(nz0, m0_b1));
+            acc_abs[1] = _mm256_add_epi32(acc_abs[1], _mm256_madd_epi16(av0, m0_b1));
+            acc_cnt[2] = _mm256_add_epi32(acc_cnt[2], _mm256_madd_epi16(nz0, m0_b2));
+            acc_abs[2] = _mm256_add_epi32(acc_abs[2], _mm256_madd_epi16(av0, m0_b2));
+            acc_cnt[3] = _mm256_add_epi32(acc_cnt[3], _mm256_madd_epi16(nz0, m0_b3));
+            acc_abs[3] = _mm256_add_epi32(acc_abs[3], _mm256_madd_epi16(av0, m0_b3));
+            acc_cnt[4] = _mm256_add_epi32(acc_cnt[4], _mm256_madd_epi16(nz0, m0_b4));
+            acc_abs[4] = _mm256_add_epi32(acc_abs[4], _mm256_madd_epi16(av0, m0_b4));
+
+            __m256i nz1 = _mm256_andnot_si256(_mm256_cmpeq_epi16(v1, v_zero), v_one);
+            __m256i av1 = _mm256_abs_epi16(v1);
+            acc_cnt[2] = _mm256_add_epi32(acc_cnt[2], _mm256_madd_epi16(nz1, m1_b2));
+            acc_abs[2] = _mm256_add_epi32(acc_abs[2], _mm256_madd_epi16(av1, m1_b2));
+            acc_cnt[3] = _mm256_add_epi32(acc_cnt[3], _mm256_madd_epi16(nz1, m1_b3));
+            acc_abs[3] = _mm256_add_epi32(acc_abs[3], _mm256_madd_epi16(av1, m1_b3));
+            acc_cnt[4] = _mm256_add_epi32(acc_cnt[4], _mm256_madd_epi16(nz1, m1_b4));
+            acc_abs[4] = _mm256_add_epi32(acc_abs[4], _mm256_madd_epi16(av1, m1_b4));
+
+            __m256i nz2 = _mm256_andnot_si256(_mm256_cmpeq_epi16(v2, v_zero), v_one);
+            __m256i av2 = _mm256_abs_epi16(v2);
+            acc_cnt[3] = _mm256_add_epi32(acc_cnt[3], _mm256_madd_epi16(nz2, m2_b3));
+            acc_abs[3] = _mm256_add_epi32(acc_abs[3], _mm256_madd_epi16(av2, m2_b3));
+            acc_cnt[4] = _mm256_add_epi32(acc_cnt[4], _mm256_madd_epi16(nz2, m2_b4));
+            acc_abs[4] = _mm256_add_epi32(acc_abs[4], _mm256_madd_epi16(av2, m2_b4));
+            acc_cnt[5] = _mm256_add_epi32(acc_cnt[5], _mm256_madd_epi16(nz2, m2_b5));
+            acc_abs[5] = _mm256_add_epi32(acc_abs[5], _mm256_madd_epi16(av2, m2_b5));
+
+            __m256i nz3 = _mm256_andnot_si256(_mm256_cmpeq_epi16(v3, v_zero), v_one);
+            __m256i av3 = _mm256_abs_epi16(v3);
+            acc_cnt[3] = _mm256_add_epi32(acc_cnt[3], _mm256_madd_epi16(nz3, m3_b3));
+            acc_abs[3] = _mm256_add_epi32(acc_abs[3], _mm256_madd_epi16(av3, m3_b3));
+            acc_cnt[4] = _mm256_add_epi32(acc_cnt[4], _mm256_madd_epi16(nz3, m3_b4));
+            acc_abs[4] = _mm256_add_epi32(acc_abs[4], _mm256_madd_epi16(av3, m3_b4));
+            acc_cnt[5] = _mm256_add_epi32(acc_cnt[5], _mm256_madd_epi16(nz3, m3_b5));
+            acc_abs[5] = _mm256_add_epi32(acc_abs[5], _mm256_madd_epi16(av3, m3_b5));
+
+            if (++flush_cnt == 4096) {
+                for (int bd = 1; bd < N_BANDS; ++bd) {
+                    rdoq_flush_i32x8_to_i64(acc_cnt[bd], &b_nzcnt[bd]);
+                    rdoq_flush_i32x8_to_i64(acc_abs[bd], &b_nz_abs[bd]);
+                    acc_cnt[bd] = v_zero;
+                    acc_abs[bd] = v_zero;
+                }
+                flush_cnt = 0;
+            }
+        }
+        if (flush_cnt > 0) {
+            for (int bd = 1; bd < N_BANDS; ++bd) {
+                rdoq_flush_i32x8_to_i64(acc_cnt[bd], &b_nzcnt[bd]);
+                rdoq_flush_i32x8_to_i64(acc_abs[bd], &b_nz_abs[bd]);
+            }
+        }
+        int any_ac = (b_nzcnt[1] | b_nzcnt[2] | b_nzcnt[3] | b_nzcnt[4] | b_nzcnt[5]) != 0;
+#else
+        int any_ac = 0;
+        for (int32_t b = 0; b < n_blocks; ++b) {
+            const int16_t *qblk = q_ch + (size_t)b * 64u;
+            if (qblk[0] != 0) {
+                any_dc = 1;
+            }
+            for (int i = 1; i < 64; ++i) {
+                int16_t v = qblk[i];
+                if (v != 0) {
+                    any_ac = 1;
+                    int bd = BAND_OF_NAT[i];
+                    b_nzcnt[bd] += 1;
+                    b_nz_abs[bd] += (v < 0) ? -(int64_t)v : (int64_t)v;
+                }
+            }
+        }
+#endif
+        res->any_dc = any_dc;
+        res->any_ac = any_ac;
+        for (int bd = 0; bd < N_BANDS; ++bd) {
+            res->b_nzcnt[bd] = b_nzcnt[bd];
+            res->b_nz_abs[bd] = b_nz_abs[bd];
+        }
+    }
+}
+
 static inline void rdoq_prune_channel_blocks(
     const float *blks_ch,
     int16_t *q_ch,
@@ -129,6 +319,26 @@ static inline void rdoq_prune_channel_blocks(
     double ch_zero_dist = 0.0;
     int any_nz = 0;
 
+    /* Channel-persistent dirty-bitmask cost caches. */
+    uint32_t sig_dirty = (1u << N_BANDS) - 1u;
+    uint32_t mag_dirty = (1u << N_BANDS) - 1u;
+    int eob_pt_dirty = 1;
+    int eob_pt_valid_max = -1;
+    double eob_pt_acc = 0.0;
+    uint32_t eob_extra_dirty = 0x1Fu;
+    double sig1_c[N_BANDS];
+    double lam_sig0_c[N_BANDS];
+    double mag_cost[N_BANDS][5];
+    double mag_base5[N_BANDS];
+    double eob_pt_cost[7];
+    double eob_extra_only[5][32];
+
+#if defined(__AVX2__)
+    const __m256i v_v0_mask = is_i_chunk
+        ? _mm256_set1_epi16(-1)
+        : _mm256_setr_epi16(0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+#endif
+
     for (int32_t by = 0; by < bh; ++by) {
         for (int32_t bx = 0; bx < bw; ++bx) {
             int32_t b = by * bw + bx;
@@ -141,12 +351,33 @@ static inline void rdoq_prune_channel_blocks(
             v3_prob_t *cbf_prob = &ctx->cbf[dc_nz * 3 + left_cbf + top_cbf];
 
             int orig_last_nz = z_start - 1;
+#if defined(__AVX2__)
+            {
+                __m256i v0 = _mm256_and_si256(
+                    _mm256_loadu_si256((const __m256i *)(const void *)(qblk)),
+                    v_v0_mask
+                );
+                __m256i v1 = _mm256_loadu_si256((const __m256i *)(const void *)(qblk + 16));
+                __m256i v2 = _mm256_loadu_si256((const __m256i *)(const void *)(qblk + 32));
+                __m256i v3 = _mm256_loadu_si256((const __m256i *)(const void *)(qblk + 48));
+                __m256i any_v = _mm256_or_si256(_mm256_or_si256(v0, v1), _mm256_or_si256(v2, v3));
+                if (!_mm256_testz_si256(any_v, any_v)) {
+                    for (int z = 63; z >= z_start; --z) {
+                        if (qblk[ZIGZAG_UV[z]] != 0) {
+                            orig_last_nz = z;
+                            break;
+                        }
+                    }
+                }
+            }
+#else
             for (int z = 63; z >= z_start; --z) {
                 if (qblk[ZIGZAG_UV[z]] != 0) {
                     orig_last_nz = z;
                     break;
                 }
             }
+#endif
             if (orig_last_nz < z_start) {
                 if (out_coded_cost || out_zero_dist) {
                     double d0_blk = 0.0;
@@ -166,18 +397,11 @@ static inline void rdoq_prune_channel_blocks(
 
             int16_t q_opt[64];
             int16_t q_nz_opt[64];
-            double cost_coded[64];
+            double prefix_at[64];
             double cost_nz[64];
             double d_zero[64];
             double sum_d0 = 0.0;
-
-            /* Lazily populated per-block L1-resident probability cost caches. */
-            uint32_t sig_cached = 0u;
-            uint32_t mag_cached = 0u;
-            double sig0_c[N_BANDS];
-            double sig1_c[N_BANDS];
-            double mag_cost[N_BANDS][5];
-            double mag_base5[N_BANDS];
+            double run_prefix = 0.0;
             uint64_t nz_mask = 0u;
 
             for (int z = z_start; z <= orig_last_nz; ++z) {
@@ -188,25 +412,23 @@ static inline void rdoq_prune_channel_blocks(
                 d_zero[z] = d0;
                 sum_d0 += d0;
 
-                if (!(sig_cached & (1u << bd))) {
-                    sig_cached |= (1u << bd);
-                    sig0_c[bd] = v3_bin_bits(&ctx->sig[bd], 0u);
+                if (sig_dirty & (1u << bd)) {
+                    sig_dirty &= ~(1u << bd);
+                    lam_sig0_c[bd] = lam * v3_bin_bits(&ctx->sig[bd], 0u);
                     sig1_c[bd] = v3_bin_bits(&ctx->sig[bd], 1u);
                 }
-                double sig0_bits = sig0_c[bd];
                 int16_t q0 = qblk[idx];
                 if (q0 == 0) {
                     q_opt[z] = 0;
-                    q_nz_opt[z] = 0;
-                    cost_coded[z] = d0 + lam * sig0_bits;
-                    cost_nz[z] = INFINITY;
+                    run_prefix += d0 + lam_sig0_c[bd];
                     continue;
                 }
 
                 nz_mask |= (uint64_t)1u << z;
+                prefix_at[z] = run_prefix;
                 double sig1_bits = sig1_c[bd];
-                if (!(mag_cached & (1u << bd))) {
-                    mag_cached |= (1u << bd);
+                if (mag_dirty & (1u << bd)) {
+                    mag_dirty &= ~(1u << bd);
                     double b1 = 1.0 + v3_bin_bits(&ctx->gt1[bd], 1u);
                     double b2 = b1 + v3_bin_bits(&ctx->gt2[bd], 1u);
                     double b3 = b2 + v3_bin_bits(&ctx->gt3[bd], 1u);
@@ -225,7 +447,7 @@ static inline void rdoq_prune_channel_blocks(
                     /* Preserve closed-loop I-chunk DC: forbid modifying nonzero DC */
                     q_opt[0] = q0;
                     q_nz_opt[0] = q0;
-                    cost_coded[0] = lam * (sig1_bits + m0_bits);
+                    run_prefix += lam * (sig1_bits + m0_bits);
                     cost_nz[0] = lam * m0_bits;
                     continue;
                 }
@@ -276,71 +498,81 @@ static inline void rdoq_prune_channel_blocks(
                 q_nz_opt[z] = best_nz_q;
                 cost_nz[z] = best_nz_cost;
 
-                double c_zero = d0 + lam * sig0_bits;
+                double c_zero = d0 + lam_sig0_c[bd];
                 if (c_zero < best_in_cost) {
                     q_opt[z] = 0;
-                    cost_coded[z] = c_zero;
+                    run_prefix += c_zero;
                 } else {
                     q_opt[z] = best_in_q;
-                    cost_coded[z] = best_in_cost;
+                    run_prefix += best_in_cost;
                 }
             }
 
-            /* Precompute per-block EOB prefix costs in exact left-to-right addition order. */
-            int max_pt = v3_eob_to_pt(orig_last_nz - z_start);
-            double eob_pt_cost[7];
-            {
-                double acc = 0.0;
-                for (int pt = 0; pt <= max_pt; ++pt) {
+            /* Refresh channel-cached EOB prefix costs up to max_pt in exact left-to-right order. */
+            int max_pt = (int)EOB_PT_LUT[orig_last_nz - z_start];
+            if (eob_pt_dirty) {
+                eob_pt_dirty = 0;
+                eob_pt_valid_max = -1;
+                eob_pt_acc = 0.0;
+            }
+            if (max_pt > eob_pt_valid_max) {
+                double acc = eob_pt_acc;
+                for (int pt = eob_pt_valid_max + 1; pt <= max_pt; ++pt) {
                     if (pt < 6) {
                         eob_pt_cost[pt] = acc + v3_bin_bits(&ctx->eob_pt[pt], 0u);
-                        if (pt < max_pt) {
-                            acc += v3_bin_bits(&ctx->eob_pt[pt], 1u);
-                        }
+                        acc += v3_bin_bits(&ctx->eob_pt[pt], 1u);
                     } else {
                         eob_pt_cost[6] = acc;
                     }
                 }
+                eob_pt_acc = acc;
+                eob_pt_valid_max = max_pt;
             }
-            uint32_t eob_extra_cached = 0u;
-            double eob_extra_c[5][5][2];
 
             double cbf0_bits = v3_bin_bits(cbf_prob, 0u);
             double cbf1_bits = v3_bin_bits(cbf_prob, 1u);
             int best_eob = z_start - 1;
             double best_cost = lock_dc ? INFINITY : (sum_d0 + lam * cbf0_bits);
 
-            double prefix_cost = 0.0;
+            int cur = z_start;
             double rem_d0 = sum_d0;
-            for (int e = z_start; e <= orig_last_nz; ++e) {
-                rem_d0 -= d_zero[e];
-                if ((nz_mask >> e) & 1u) {
-                    int eob = e - z_start;
-                    int pt = v3_eob_to_pt(eob);
-                    double eob_bits = eob_pt_cost[pt];
-                    if (pt >= 2) {
-                        int pti = pt - 2;
-                        int n_extra = pt - 1;
-                        if (!(eob_extra_cached & (1u << pti))) {
-                            eob_extra_cached |= (1u << pti);
-                            for (int eb = 0; eb < n_extra; ++eb) {
-                                eob_extra_c[pti][eb][0] = v3_bin_bits(&ctx->eob_extra[pti][eb], 0u);
-                                eob_extra_c[pti][eb][1] = v3_bin_bits(&ctx->eob_extra[pti][eb], 1u);
+            uint64_t m = nz_mask;
+            while (m != 0u) {
+                int e = nmr_ctz_u64(m);
+                m &= m - 1u;
+                while (cur <= e) {
+                    rem_d0 -= d_zero[cur++];
+                }
+                int eob = e - z_start;
+                int pt = (int)EOB_PT_LUT[eob];
+                double eob_bits = eob_pt_cost[pt];
+                if (pt >= 2) {
+                    int pti = pt - 2;
+                    int n_extra = pt - 1;
+                    if (eob_extra_dirty & (1u << pti)) {
+                        eob_extra_dirty &= ~(1u << pti);
+                        int n_vals = 1 << n_extra;
+                        eob_extra_only[pti][0] = 0.0;
+                        for (int eb = n_extra - 1; eb >= 0; --eb) {
+                            int bit = 1 << eb;
+                            int step_sz = bit << 1;
+                            double b0 = v3_bin_bits(&ctx->eob_extra[pti][eb], 0u);
+                            double b1 = v3_bin_bits(&ctx->eob_extra[pti][eb], 1u);
+                            for (int r = 0; r < n_vals; r += step_sz) {
+                                double base = eob_extra_only[pti][r];
+                                eob_extra_only[pti][r] = base + b0;
+                                eob_extra_only[pti][r + bit] = base + b1;
                             }
                         }
-                        int rem = eob - (1 << n_extra);
-                        for (int eb = n_extra - 1; eb >= 0; --eb) {
-                            eob_bits += eob_extra_c[pti][eb][(rem >> eb) & 1];
-                        }
                     }
-                    double total = prefix_cost + cost_nz[e] + rem_d0 +
-                                   lam * (cbf1_bits + eob_bits);
-                    if (total < best_cost) {
-                        best_cost = total;
-                        best_eob = e;
-                    }
+                    eob_bits += eob_extra_only[pti][eob - (1 << n_extra)];
                 }
-                prefix_cost += cost_coded[e];
+                double total = prefix_at[e] + cost_nz[e] + rem_d0 +
+                               lam * (cbf1_bits + eob_bits);
+                if (total < best_cost) {
+                    best_cost = total;
+                    best_eob = e;
+                }
             }
 
             double tail_d0 = 0.0;
@@ -363,21 +595,31 @@ static inline void rdoq_prune_channel_blocks(
                 any_nz = 1;
                 v3_prob_update(cbf_prob, 1u);
                 cbf_row[bx] = 1u;
-                v3_eob_update(ctx, best_eob - z_start);
+                int best_eob_rel = best_eob - z_start;
+                int best_pt = (int)EOB_PT_LUT[best_eob_rel];
+                v3_eob_update(ctx, best_eob_rel);
+                eob_pt_dirty = 1;
+                if (best_pt >= 2) {
+                    eob_extra_dirty |= (1u << (best_pt - 2));
+                }
                 for (int z = z_start; z < best_eob; ++z) {
                     int16_t v = q_opt[z];
                     qblk[ZIGZAG_UV[z]] = v;
                     int bd = BAND_OF_ZIG[z];
+                    sig_dirty |= (1u << bd);
                     if (v == 0) {
                         v3_prob_update(&ctx->sig[bd], 0u);
                     } else {
                         v3_prob_update(&ctx->sig[bd], 1u);
                         v3_mag_sign_update(ctx, bd, (uint32_t)(v < 0 ? -v : v));
+                        mag_dirty |= (1u << bd);
                     }
                 }
                 int16_t ve = q_nz_opt[best_eob];
                 qblk[ZIGZAG_UV[best_eob]] = ve;
-                v3_mag_sign_update(ctx, BAND_OF_ZIG[best_eob], (uint32_t)(ve < 0 ? -ve : ve));
+                int bd_eob = BAND_OF_ZIG[best_eob];
+                v3_mag_sign_update(ctx, bd_eob, (uint32_t)(ve < 0 ? -ve : ve));
+                mag_dirty |= (1u << bd_eob);
                 for (int z = best_eob + 1; z <= orig_last_nz; ++z) {
                     qblk[ZIGZAG_UV[z]] = 0;
                 }
@@ -420,6 +662,22 @@ NMR_API int32_t rans_rdoq_prune_blocks_ex(
         return -1;
     }
 
+    rdoq_ch_prescan_t prescan[32];
+    rdoq_prescan_ctx_t pctx;
+    pctx.q_blocks = q_blocks;
+    pctx.channels = channels;
+    pctx.n_blocks = n_blocks;
+    pctx.out = prescan;
+    {
+        int nt = nmr_effective_thread_count();
+        if (nt > 1 && channels > 1) {
+            if (nt > channels) nt = channels;
+            nmr_pool_dispatch(rdoq_prescan_worker, &pctx, nt);
+        } else {
+            rdoq_prescan_worker(0, 1, &pctx);
+        }
+    }
+
     v3_ctx_t ctx;
     v3_ctx_reset(&ctx);
 
@@ -427,26 +685,10 @@ NMR_API int32_t rans_rdoq_prune_blocks_ex(
         const float *blks_ch = blks + (size_t)k * (size_t)n_blocks * 64u;
         int16_t *q_ch = q_blocks + (size_t)k * (size_t)n_blocks * 64u;
 
-        int any_dc = 0;
-        int any_ac = 0;
-        int64_t b_nzcnt[N_BANDS] = {0};
-        int64_t b_nz_abs[N_BANDS] = {0};
-
-        for (int32_t b = 0; b < n_blocks; ++b) {
-            const int16_t *qblk = q_ch + (size_t)b * 64u;
-            if (qblk[0] != 0) {
-                any_dc = 1;
-            }
-            for (int i = 1; i < 64; ++i) {
-                int16_t v = qblk[i];
-                if (v != 0) {
-                    any_ac = 1;
-                    int bd = BAND_OF_NAT[i];
-                    b_nzcnt[bd] += 1;
-                    b_nz_abs[bd] += (v < 0) ? -(int64_t)v : (int64_t)v;
-                }
-            }
-        }
+        int any_dc = prescan[k].any_dc;
+        int any_ac = prescan[k].any_ac;
+        const int64_t *b_nzcnt = prescan[k].b_nzcnt;
+        const int64_t *b_nz_abs = prescan[k].b_nz_abs;
 
         if (!any_dc && !any_ac) {
             continue;
@@ -642,18 +884,27 @@ NMR_API int32_t rans_rdoq_prune_blocks(
  * contiguous pass. I-chunk DC uses closed-loop left-neighbor DPCM with
  * IEEE-754 round-to-nearest-even (`nearbyintf`) to match `np.round`.
  */
-NMR_API int32_t nmr_quantize_v2_blocks(
-    const float *blks,
-    int32_t channels,
-    int32_t bh,
-    int32_t bw,
-    float step,
-    int32_t is_i_chunk,
-    int16_t *out_q
-) {
-    if (!blks || !out_q || channels <= 0 || bh <= 0 || bw <= 0 || step <= 0.0f) {
-        return -1;
-    }
+typedef struct {
+    const float *blks;
+    int32_t channels;
+    int32_t bh;
+    int32_t bw;
+    float step;
+    int32_t is_i_chunk;
+    int16_t *out_q;
+} nmr_quantize_v2_ctx_t;
+
+static void nmr_quantize_v2_worker(int tid, int nt, void *arg) {
+    const nmr_quantize_v2_ctx_t *w = (const nmr_quantize_v2_ctx_t *)arg;
+    const float *blks = w->blks;
+    const int32_t channels = w->channels;
+    const int32_t bh = w->bh;
+    const int32_t bw = w->bw;
+    const float step = w->step;
+    const int32_t is_i_chunk = w->is_i_chunk;
+    int16_t *out_q = w->out_q;
+    const int32_t k0 = (int32_t)(((int64_t)tid * (int64_t)channels) / nt);
+    const int32_t k1 = (int32_t)(((int64_t)(tid + 1) * (int64_t)channels) / nt);
     const float thresh = step * 0.60f;
 #if defined(__AVX2__)
     const __m256 v_thresh = _mm256_set1_ps(thresh);
@@ -667,7 +918,7 @@ NMR_API int32_t nmr_quantize_v2_blocks(
     const float32x4_t v_one_f = vdupq_n_f32(1.0f);
     const float32x4_t v_max_q = vdupq_n_f32(32767.0f);
 #endif
-    for (int32_t k = 0; k < channels; ++k) {
+    for (int32_t k = k0; k < k1; ++k) {
         for (int32_t by = 0; by < bh; ++by) {
             float prev_dc = 0.0f;
             size_t row_off = ((size_t)k * (size_t)bh + (size_t)by) * (size_t)bw;
@@ -754,6 +1005,35 @@ NMR_API int32_t nmr_quantize_v2_blocks(
             }
         }
     }
+}
+
+NMR_API int32_t nmr_quantize_v2_blocks(
+    const float *blks,
+    int32_t channels,
+    int32_t bh,
+    int32_t bw,
+    float step,
+    int32_t is_i_chunk,
+    int16_t *out_q
+) {
+    if (!blks || !out_q || channels <= 0 || bh <= 0 || bw <= 0 || step <= 0.0f) {
+        return -1;
+    }
+    nmr_quantize_v2_ctx_t wctx;
+    wctx.blks = blks;
+    wctx.channels = channels;
+    wctx.bh = bh;
+    wctx.bw = bw;
+    wctx.step = step;
+    wctx.is_i_chunk = is_i_chunk;
+    wctx.out_q = out_q;
+    int nt = nmr_effective_thread_count();
+    if (nt > 1 && channels > 1) {
+        if (nt > channels) nt = channels;
+        nmr_pool_dispatch(nmr_quantize_v2_worker, &wctx, nt);
+    } else {
+        nmr_quantize_v2_worker(0, 1, &wctx);
+    }
     return 0;
 }
 #endif /* !defined(NMR_DECODER_ONLY) */
@@ -761,24 +1041,35 @@ NMR_API int32_t nmr_quantize_v2_blocks(
 /* Dequantize `[channels, bh, bw, 64]` int16 DCT blocks into float32 using
  * double-precision Laplace MMSE AC centroids matching `_dequantize_v2_blocks`.
  */
-NMR_API int32_t nmr_dequantize_v2_blocks(
-    const int16_t *q_blocks,
-    int32_t channels,
-    int32_t bh,
-    int32_t bw,
-    double step,
-    const float *alphas,
-    int32_t is_i_chunk,
-    float *out_rec
-) {
-    if (!q_blocks || !alphas || !out_rec || channels <= 0 || bh <= 0 || bw <= 0 || step <= 0.0) {
-        return -1;
-    }
-    ensure_laplace_table();
-    const double thresh = step * 0.60;
-    const float step_f = (float)step;
+typedef struct {
+    const int16_t *q_blocks;
+    int32_t channels;
+    int32_t bh;
+    int32_t bw;
+    double step;
+    double thresh;
+    float step_f;
+    const float *alphas;
+    int32_t is_i_chunk;
+    float *out_rec;
+} nmr_dequantize_v2_ctx_t;
 
-    for (int32_t k = 0; k < channels; ++k) {
+static void nmr_dequantize_v2_worker(int tid, int nt, void *arg) {
+    const nmr_dequantize_v2_ctx_t *w = (const nmr_dequantize_v2_ctx_t *)arg;
+    const int16_t *q_blocks = w->q_blocks;
+    const int32_t channels = w->channels;
+    const int32_t bh = w->bh;
+    const int32_t bw = w->bw;
+    const double step = w->step;
+    const double thresh = w->thresh;
+    const float step_f = w->step_f;
+    const float *alphas = w->alphas;
+    const int32_t is_i_chunk = w->is_i_chunk;
+    float *out_rec = w->out_rec;
+    const int32_t k0 = (int32_t)(((int64_t)tid * (int64_t)channels) / nt);
+    const int32_t k1 = (int32_t)(((int64_t)(tid + 1) * (int64_t)channels) / nt);
+
+    for (int32_t k = k0; k < k1; ++k) {
         float base_off[N_BANDS];
         base_off[0] = 0.0f;
         for (int bd = 1; bd < N_BANDS; ++bd) {
@@ -929,6 +1220,40 @@ NMR_API int32_t nmr_dequantize_v2_blocks(
 #endif
             }
         }
+    }
+}
+
+NMR_API int32_t nmr_dequantize_v2_blocks(
+    const int16_t *q_blocks,
+    int32_t channels,
+    int32_t bh,
+    int32_t bw,
+    double step,
+    const float *alphas,
+    int32_t is_i_chunk,
+    float *out_rec
+) {
+    if (!q_blocks || !alphas || !out_rec || channels <= 0 || bh <= 0 || bw <= 0 || step <= 0.0) {
+        return -1;
+    }
+    ensure_laplace_table();
+    nmr_dequantize_v2_ctx_t wctx;
+    wctx.q_blocks = q_blocks;
+    wctx.channels = channels;
+    wctx.bh = bh;
+    wctx.bw = bw;
+    wctx.step = step;
+    wctx.thresh = step * 0.60;
+    wctx.step_f = (float)step;
+    wctx.alphas = alphas;
+    wctx.is_i_chunk = is_i_chunk;
+    wctx.out_rec = out_rec;
+    int nt = nmr_effective_thread_count();
+    if (nt > 1 && channels > 1) {
+        if (nt > channels) nt = channels;
+        nmr_pool_dispatch(nmr_dequantize_v2_worker, &wctx, nt);
+    } else {
+        nmr_dequantize_v2_worker(0, 1, &wctx);
     }
     return 0;
 }
@@ -1126,20 +1451,31 @@ static inline int idct8_ac_is_zero(const float * restrict src) {
 /* Forward orthonormal 8x8 2D DCT from `[c, h, w]` float32 into `[c, bh, bw, 8, 8]`
  * with fused edge-clamped padding for non-multiple-of-8 dimensions.
  */
-NMR_API int32_t nmr_dct8_2d_cpu(
-    const float *x_chw,
-    int32_t c,
-    int32_t h,
-    int32_t w,
-    float *out_blks
-) {
-    if (!x_chw || !out_blks || c <= 0 || h <= 0 || w <= 0) return -1;
+typedef struct {
+    const float *x_chw;
+    int32_t c;
+    int32_t h;
+    int32_t w;
+    int32_t bh;
+    int32_t bw;
+    size_t plane_sz;
+    float *out_blks;
+} nmr_dct8_2d_ctx_t;
 
-    const int32_t bh = (h + 7) / 8;
-    const int32_t bw = (w + 7) / 8;
-    const size_t plane_sz = (size_t)h * (size_t)w;
+static void nmr_dct8_2d_worker(int tid, int nt, void *arg) {
+    const nmr_dct8_2d_ctx_t *wctx = (const nmr_dct8_2d_ctx_t *)arg;
+    const float *x_chw = wctx->x_chw;
+    const int32_t c = wctx->c;
+    const int32_t h = wctx->h;
+    const int32_t w = wctx->w;
+    const int32_t bh = wctx->bh;
+    const int32_t bw = wctx->bw;
+    const size_t plane_sz = wctx->plane_sz;
+    float *out_blks = wctx->out_blks;
+    const int32_t k0 = (int32_t)(((int64_t)tid * (int64_t)c) / nt);
+    const int32_t k1 = (int32_t)(((int64_t)(tid + 1) * (int64_t)c) / nt);
 
-    for (int32_t k = 0; k < c; ++k) {
+    for (int32_t k = k0; k < k1; ++k) {
         const float * restrict plane = x_chw + (size_t)k * plane_sz;
         for (int32_t by = 0; by < bh; ++by) {
             const int32_t y0 = by * 8;
@@ -1262,6 +1598,34 @@ NMR_API int32_t nmr_dct8_2d_cpu(
             }
         }
     }
+}
+
+NMR_API int32_t nmr_dct8_2d_cpu(
+    const float *x_chw,
+    int32_t c,
+    int32_t h,
+    int32_t w,
+    float *out_blks
+) {
+    if (!x_chw || !out_blks || c <= 0 || h <= 0 || w <= 0) return -1;
+
+    nmr_dct8_2d_ctx_t wctx;
+    wctx.x_chw = x_chw;
+    wctx.c = c;
+    wctx.h = h;
+    wctx.w = w;
+    wctx.bh = (h + 7) / 8;
+    wctx.bw = (w + 7) / 8;
+    wctx.plane_sz = (size_t)h * (size_t)w;
+    wctx.out_blks = out_blks;
+
+    int nt = nmr_effective_thread_count();
+    if (nt > 1 && c > 1) {
+        if (nt > c) nt = c;
+        nmr_pool_dispatch(nmr_dct8_2d_worker, &wctx, nt);
+    } else {
+        nmr_dct8_2d_worker(0, 1, &wctx);
+    }
     return 0;
 }
 #endif
@@ -1269,21 +1633,31 @@ NMR_API int32_t nmr_dct8_2d_cpu(
 /* Inverse orthonormal 8x8 2D DCT from `[c, bh, bw, 8, 8]` float32 into `[c, h, w]`
  * with fused cropping for non-multiple-of-8 dimensions.
  */
-NMR_API int32_t nmr_idct8_2d_cpu(
-    const float *blks,
-    int32_t c,
-    int32_t bh,
-    int32_t bw,
-    int32_t h,
-    int32_t w,
-    float *out_chw
-) {
-    if (!blks || !out_chw || c <= 0 || bh <= 0 || bw <= 0 || h <= 0 || w <= 0) return -1;
-    if (bh * 8 < h || bw * 8 < w) return -1;
+typedef struct {
+    const float *blks;
+    int32_t c;
+    int32_t bh;
+    int32_t bw;
+    int32_t h;
+    int32_t w;
+    size_t plane_sz;
+    float *out_chw;
+} nmr_idct8_2d_ctx_t;
 
-    const size_t plane_sz = (size_t)h * (size_t)w;
+static void nmr_idct8_2d_worker(int tid, int nt, void *arg) {
+    const nmr_idct8_2d_ctx_t *wctx = (const nmr_idct8_2d_ctx_t *)arg;
+    const float *blks = wctx->blks;
+    const int32_t c = wctx->c;
+    const int32_t bh = wctx->bh;
+    const int32_t bw = wctx->bw;
+    const int32_t h = wctx->h;
+    const int32_t w = wctx->w;
+    const size_t plane_sz = wctx->plane_sz;
+    float *out_chw = wctx->out_chw;
+    const int32_t k0 = (int32_t)(((int64_t)tid * (int64_t)c) / nt);
+    const int32_t k1 = (int32_t)(((int64_t)(tid + 1) * (int64_t)c) / nt);
 
-    for (int32_t k = 0; k < c; ++k) {
+    for (int32_t k = k0; k < k1; ++k) {
         float * restrict plane = out_chw + (size_t)k * plane_sz;
         for (int32_t by = 0; by < bh; ++by) {
             const int32_t y0 = by * 8;
@@ -1453,6 +1827,37 @@ NMR_API int32_t nmr_idct8_2d_cpu(
                 }
             }
         }
+    }
+}
+
+NMR_API int32_t nmr_idct8_2d_cpu(
+    const float *blks,
+    int32_t c,
+    int32_t bh,
+    int32_t bw,
+    int32_t h,
+    int32_t w,
+    float *out_chw
+) {
+    if (!blks || !out_chw || c <= 0 || bh <= 0 || bw <= 0 || h <= 0 || w <= 0) return -1;
+    if (bh * 8 < h || bw * 8 < w) return -1;
+
+    nmr_idct8_2d_ctx_t wctx;
+    wctx.blks = blks;
+    wctx.c = c;
+    wctx.bh = bh;
+    wctx.bw = bw;
+    wctx.h = h;
+    wctx.w = w;
+    wctx.plane_sz = (size_t)h * (size_t)w;
+    wctx.out_chw = out_chw;
+
+    int nt = nmr_effective_thread_count();
+    if (nt > 1 && c > 1) {
+        if (nt > c) nt = c;
+        nmr_pool_dispatch(nmr_idct8_2d_worker, &wctx, nt);
+    } else {
+        nmr_idct8_2d_worker(0, 1, &wctx);
     }
     return 0;
 }
