@@ -24,8 +24,10 @@ static inline double klt_hsum_avx2_pd(__m256d v) {
 #endif
 
 #define KLT_SPATIAL_TILE 64
+#define KLT_UNPROJECT_WORK_PER_THREAD 49152
 #if !defined(NMR_DECODER_ONLY)
 #define KLT_COV_TILE 128
+#define KLT_COV_MIN_TILES_PER_THREAD 32
 #endif
 
 static void klt_gemm_tile_f32(
@@ -424,11 +426,16 @@ NMR_API int32_t nmr_klt_unproject_f32(
     if (!mat || !z || !out) return -1;
 
     const int64_t n_tiles = (n_spatial + KLT_SPATIAL_TILE - 1) / KLT_SPATIAL_TILE;
+    const int64_t total_work = (int64_t)channels * n_spatial;
+    const int64_t work_threads = total_work / KLT_UNPROJECT_WORK_PER_THREAD;
     int req_threads = nmr_effective_thread_count();
-    if (n_tiles >= 2 && req_threads >= 2) {
-        if ((int64_t)req_threads > n_tiles) {
-            req_threads = (int)n_tiles;
-        }
+    if (work_threads < (int64_t)req_threads) {
+        req_threads = (int)work_threads;
+    }
+    if (n_tiles < (int64_t)req_threads) {
+        req_threads = (int)n_tiles;
+    }
+    if (req_threads >= 2) {
         klt_unproject_ctx_t ctx = {
             .mat = mat,
             .z = z,
@@ -452,29 +459,17 @@ NMR_API int32_t nmr_klt_unproject_f32(
 }
 
 #if !defined(NMR_DECODER_ONLY)
-/* Streaming float64 covariance accumulation:
- *   out_cov[i, j] = (1 / max(1, n_spatial)) * sum_p z_w[i, p] * z_w[j, p]
- * where z_w[c, p] = (float)((x[c, p] - means[c]) * ch_w[c]) widened to double.
- * `means` and `ch_w` are optional.
- */
-NMR_API int32_t nmr_klt_cov_f64(
+static int32_t klt_cov_accum_tiles(
     const float *x,
     const float *means,
     const float *ch_w,
     int32_t channels,
     int64_t n_spatial,
     int64_t ch_stride,
-    double *out_cov
+    int64_t t_start,
+    int64_t t_end,
+    double *cov_acc
 ) {
-    if (channels < 0 || n_spatial < 0 || ch_stride < n_spatial) return -1;
-    if (channels == 0) return 0;
-    if (!out_cov) return -1;
-
-    const size_t cov_elems = (size_t)channels * (size_t)channels;
-    memset(out_cov, 0, cov_elems * sizeof(double));
-    if (n_spatial == 0) return 0;
-    if (!x) return -1;
-
     double stack_buf[32 * KLT_COV_TILE];
     double *tbuf = stack_buf;
     if (channels > 32) {
@@ -482,7 +477,8 @@ NMR_API int32_t nmr_klt_cov_f64(
         if (!tbuf) return -1;
     }
 
-    for (int64_t i0 = 0; i0 < n_spatial; i0 += KLT_COV_TILE) {
+    for (int64_t t = t_start; t < t_end; ++t) {
+        const int64_t i0 = t * KLT_COV_TILE;
         int64_t tile_n = n_spatial - i0;
         if (tile_n > KLT_COV_TILE) tile_n = KLT_COV_TILE;
 
@@ -512,7 +508,7 @@ NMR_API int32_t nmr_klt_cov_f64(
 
         for (int32_t i = 0; i < channels; ++i) {
             const double *ti = tbuf + (size_t)i * (size_t)tile_n;
-            double *cov_row = out_cov + (size_t)i * (size_t)channels;
+            double *cov_row = cov_acc + (size_t)i * (size_t)channels;
             int32_t j = i;
 #if defined(__AVX2__)
             for (; j + 3 < channels; j += 4) {
@@ -616,6 +612,112 @@ NMR_API int32_t nmr_klt_cov_f64(
     }
 
     if (tbuf != stack_buf) free(tbuf);
+    return 0;
+}
+
+typedef struct {
+    const float *x;
+    const float *means;
+    const float *ch_w;
+    int32_t channels;
+    int64_t n_spatial;
+    int64_t ch_stride;
+    int64_t n_tiles;
+    size_t cov_stride;
+    double *partial_covs;
+    int failed;
+} klt_cov_ctx_t;
+
+static void klt_cov_worker(int tid, int n_threads, void *arg) {
+    klt_cov_ctx_t *c = (klt_cov_ctx_t *)arg;
+    const int64_t t_start = (c->n_tiles * (int64_t)tid) / (int64_t)n_threads;
+    const int64_t t_end = (c->n_tiles * (int64_t)(tid + 1)) / (int64_t)n_threads;
+    double *local_cov = c->partial_covs + (size_t)tid * c->cov_stride;
+    if (klt_cov_accum_tiles(
+            c->x, c->means, c->ch_w,
+            c->channels, c->n_spatial, c->ch_stride,
+            t_start, t_end, local_cov) != 0) {
+#if defined(__wasm__)
+        c->failed = 1;
+#else
+        __atomic_store_n(&c->failed, 1, __ATOMIC_RELAXED);
+#endif
+    }
+}
+
+/* Streaming float64 covariance accumulation (parallelized across spatial tiles
+ * when tile count is large, with deterministic per-worker partial reduction):
+ *   out_cov[i, j] = (1 / max(1, n_spatial)) * sum_p z_w[i, p] * z_w[j, p]
+ * where z_w[c, p] = (float)((x[c, p] - means[c]) * ch_w[c]) widened to double.
+ * `means` and `ch_w` are optional.
+ */
+NMR_API int32_t nmr_klt_cov_f64(
+    const float *x,
+    const float *means,
+    const float *ch_w,
+    int32_t channels,
+    int64_t n_spatial,
+    int64_t ch_stride,
+    double *out_cov
+) {
+    if (channels < 0 || n_spatial < 0 || ch_stride < n_spatial) return -1;
+    if (channels == 0) return 0;
+    if (!out_cov) return -1;
+
+    const size_t cov_elems = (size_t)channels * (size_t)channels;
+    memset(out_cov, 0, cov_elems * sizeof(double));
+    if (n_spatial == 0) return 0;
+    if (!x) return -1;
+
+    const int64_t n_tiles = (n_spatial + KLT_COV_TILE - 1) / KLT_COV_TILE;
+    const int64_t tile_threads = n_tiles / KLT_COV_MIN_TILES_PER_THREAD;
+    int req_threads = nmr_effective_thread_count();
+    if (tile_threads < (int64_t)req_threads) {
+        req_threads = (int)tile_threads;
+    }
+
+    if (req_threads >= 2) {
+        const size_t cov_stride = (cov_elems + 7u) & ~(size_t)7u;
+        double *partial_covs = (double *)calloc((size_t)req_threads * cov_stride, sizeof(double));
+        if (partial_covs) {
+            klt_cov_ctx_t ctx = {
+                .x = x,
+                .means = means,
+                .ch_w = ch_w,
+                .channels = channels,
+                .n_spatial = n_spatial,
+                .ch_stride = ch_stride,
+                .n_tiles = n_tiles,
+                .cov_stride = cov_stride,
+                .partial_covs = partial_covs,
+                .failed = 0,
+            };
+            nmr_pool_dispatch(klt_cov_worker, &ctx, req_threads);
+            if (ctx.failed) {
+                free(partial_covs);
+                return -1;
+            }
+            for (int t = 0; t < req_threads; ++t) {
+                const double *pcov = partial_covs + (size_t)t * cov_stride;
+                for (int32_t i = 0; i < channels; ++i) {
+                    double *dst_row = out_cov + (size_t)i * (size_t)channels;
+                    const double *src_row = pcov + (size_t)i * (size_t)channels;
+                    for (int32_t j = i; j < channels; ++j) {
+                        dst_row[j] += src_row[j];
+                    }
+                }
+            }
+            free(partial_covs);
+        } else {
+            if (klt_cov_accum_tiles(x, means, ch_w, channels, n_spatial, ch_stride, 0, n_tiles, out_cov) != 0) {
+                return -1;
+            }
+        }
+    } else {
+        if (klt_cov_accum_tiles(x, means, ch_w, channels, n_spatial, ch_stride, 0, n_tiles, out_cov) != 0) {
+            return -1;
+        }
+    }
 
     const double inv_n = 1.0 / (double)n_spatial;
     for (int32_t i = 0; i < channels; ++i) {
