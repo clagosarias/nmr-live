@@ -41,6 +41,10 @@ _WASM_FREESTANDING_HEADERS: dict[str, str] = {
         "double log(double);\n"
         "double expm1(double);\n"
         "long long llround(double);\n"
+        "float sqrtf(float);\n"
+        "float fabsf(float);\n"
+        "float acosf(float);\n"
+        "float sinf(float);\n"
         "#endif\n"
     ),
     "stdlib.h": (
