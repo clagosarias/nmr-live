@@ -126,7 +126,7 @@ static inline uint8_t *v3_tls_ensure_bytes(uint8_t **buf, size_t *cap, size_t ne
 }
 #endif
 
-static inline uint32_t v3_dec_bin_fast(
+NMR_ALWAYS_INLINE uint32_t v3_dec_bin_fast(
     uint32_t *state, v3_prob_t *prob, const uint8_t **ptr
 ) {
     uint32_t s = *state;
@@ -195,7 +195,7 @@ static inline uint32_t v3_dec_bin(
     return bit;
 }
 
-static inline uint32_t v3_dec_bypass_fast(
+NMR_ALWAYS_INLINE uint32_t v3_dec_bypass_fast(
     uint32_t *state, const uint8_t **ptr
 ) {
     uint32_t s = *state;
@@ -248,7 +248,7 @@ static inline uint16_t *v3_enc_eob(uint16_t *ep, v3_ctx_t *ctx, int eob) {
 }
 #endif
 
-static inline int v3_dec_eob_fast(
+NMR_ALWAYS_INLINE int v3_dec_eob_fast(
     uint32_t *state, v3_ctx_t *ctx, const uint8_t **ptr, int max_eob, int *err
 ) {
     int pt = 6;
@@ -324,7 +324,7 @@ static inline uint16_t *v3_enc_eg0(uint16_t *ep, v3_ctx_t *ctx, uint32_t rem) {
 }
 #endif
 
-static inline uint32_t v3_dec_eg0_fast(
+NMR_ALWAYS_INLINE uint32_t v3_dec_eg0_fast(
     uint32_t *state, v3_ctx_t *ctx, const uint8_t **ptr, int *err
 ) {
     int nb = 0;
@@ -403,7 +403,7 @@ NMR_ALWAYS_INLINE uint16_t *v3_enc_mag_sign(
 }
 #endif
 
-static inline int32_t v3_dec_mag_sign_fast(
+NMR_ALWAYS_INLINE int32_t v3_dec_mag_sign_fast(
     uint32_t *state,
     v3_ctx_t *ctx,
     v3_prob_t *gt1,
@@ -1124,6 +1124,17 @@ NMR_API int32_t rans_encode_blocks_v3_progressive(
 }
 #endif
 
+static inline void v3_publish_ready_ch(int32_t *ready_ch, int32_t val) {
+#if !defined(__wasm__)
+    if (ready_ch) {
+        __atomic_store_n(ready_ch, val, __ATOMIC_RELEASE);
+    }
+#else
+    (void)ready_ch;
+    (void)val;
+#endif
+}
+
 static int32_t rans_decode_blocks_v3_inner(
     const uint8_t *in_buf,
     int32_t in_len,
@@ -1131,7 +1142,9 @@ static int32_t rans_decode_blocks_v3_inner(
     int32_t bh,
     int32_t bw,
     int16_t *out_blocks,
-    float *out_alphas
+    float *out_alphas,
+    int32_t ch_offset,
+    int32_t *ready_ch
 ) {
     int32_t mask_bytes = (channels <= 16) ? 2 : 4;
     if (in_len < 2 + mask_bytes + 4) return -1;
@@ -1207,6 +1220,7 @@ static int32_t rans_decode_blocks_v3_inner(
                     ch_alphas[bd] = default_alpha;
                 }
             }
+            v3_publish_ready_ch(ready_ch, ch_offset + k + 1);
             continue;
         }
 
@@ -1269,6 +1283,7 @@ static int32_t rans_decode_blocks_v3_inner(
                 if (out_alphas) {
                     nmr_finalize_channel_alphas(b_nzcnt, b_nz_abs, out_alphas + (size_t)k * (size_t)N_BANDS);
                 }
+                v3_publish_ready_ch(ready_ch, ch_offset + k + 1);
                 continue;
             }
         }
@@ -1394,6 +1409,7 @@ static int32_t rans_decode_blocks_v3_inner(
         if (out_alphas) {
             nmr_finalize_channel_alphas(b_nzcnt, b_nz_abs, out_alphas + (size_t)k * (size_t)N_BANDS);
         }
+        v3_publish_ready_ch(ready_ch, ch_offset + k + 1);
     }
 
 #undef V3_DEC_CLEANUP_ERR
@@ -1437,7 +1453,9 @@ static int32_t rans_decode_blocks_v3_progressive(
     int32_t max_tier,
     int16_t *out_blocks,
     float *out_alphas,
-    int32_t *out_decoded_channels
+    int32_t *out_decoded_channels,
+    int32_t ch_offset,
+    int32_t *ready_ch
 ) {
     if (in_len < 2) return -1;
     const uint8_t prog_flags = in_buf[1];
@@ -1506,6 +1524,7 @@ static int32_t rans_decode_blocks_v3_progressive(
         if (t_ptr[0] == 0u) {
             if (t_len != 1u) return -1;
             v3_zero_channel_range(out_blocks, out_alphas, c0, c1, n_blocks);
+            v3_publish_ready_ch(ready_ch, ch_offset + c1);
         } else if (t_ptr[0] == V3_TAG) {
             if (t_len > (uint64_t)INT32_MAX) return -1;
             int32_t rc = rans_decode_blocks_v3_inner(
@@ -1515,7 +1534,9 @@ static int32_t rans_decode_blocks_v3_progressive(
                 bh,
                 bw,
                 out_blocks + (size_t)c0 * (size_t)n_blocks * 64u,
-                out_alphas ? (out_alphas + (size_t)c0 * (size_t)N_BANDS) : NULL
+                out_alphas ? (out_alphas + (size_t)c0 * (size_t)N_BANDS) : NULL,
+                ch_offset + c0,
+                ready_ch
             );
             if (rc != 0) return -1;
         } else {
@@ -1532,6 +1553,51 @@ static int32_t rans_decode_blocks_v3_progressive(
         *out_decoded_channels = decoded_ch;
     }
     return 0;
+}
+
+int32_t rans_decode_blocks_v3_with_progress(
+    const uint8_t *in_buf,
+    int32_t in_len,
+    int32_t channels,
+    int32_t bh,
+    int32_t bw,
+    int32_t max_tier,
+    int16_t *out_blocks,
+    float *out_alphas,
+    int32_t *out_decoded_channels,
+    int32_t ch_offset,
+    int32_t *ready_ch
+) {
+    if (!in_buf || !out_blocks || in_len < 1 || channels <= 0 || channels > 32 || bh <= 0 || bw <= 0) {
+        return -1;
+    }
+    if (max_tier < 0 || max_tier >= V3_PROG_NUM_TIERS) {
+        return -1;
+    }
+    int64_t n_blocks_64 = (int64_t)bh * (int64_t)bw;
+    if (n_blocks_64 <= 0 || n_blocks_64 > INT32_MAX) {
+        return -1;
+    }
+    if (in_buf[0] == 0u) {
+        if (in_len != 1) return -1;
+        v3_zero_channel_range(out_blocks, out_alphas, 0, channels, (int32_t)n_blocks_64);
+        if (out_decoded_channels) *out_decoded_channels = 0;
+        return 0;
+    }
+    if (in_buf[0] == V3_PROG_TAG) {
+        return rans_decode_blocks_v3_progressive(
+            in_buf, in_len, channels, bh, bw, max_tier,
+            out_blocks, out_alphas, out_decoded_channels, ch_offset, ready_ch
+        );
+    }
+    if (in_buf[0] == V3_TAG) {
+        int32_t rc = rans_decode_blocks_v3_inner(
+            in_buf, in_len, channels, bh, bw, out_blocks, out_alphas, ch_offset, ready_ch
+        );
+        if (rc == 0 && out_decoded_channels) *out_decoded_channels = channels;
+        return rc;
+    }
+    return -1;
 }
 
 /* Decode NMR2 chunk rANS block payload with explicit 2D grid `(bh, bw)`,
@@ -1561,21 +1627,11 @@ NMR_API int32_t rans_decode_blocks_2d_with_alphas_tier(
     if (n_blocks_64 <= 0 || n_blocks_64 > INT32_MAX) {
         return -1;
     }
-    if (in_buf[0] == 0u) {
-        if (in_len != 1) return -1;
-        v3_zero_channel_range(out_blocks, out_alphas, 0, channels, (int32_t)n_blocks_64);
-        if (out_decoded_channels) *out_decoded_channels = 0;
-        return 0;
-    }
-    if (in_buf[0] == V3_PROG_TAG) {
-        return rans_decode_blocks_v3_progressive(
-            in_buf, in_len, channels, bh, bw, max_tier, out_blocks, out_alphas, out_decoded_channels
+    if (in_buf[0] == 0u || in_buf[0] == V3_PROG_TAG || in_buf[0] == V3_TAG) {
+        return rans_decode_blocks_v3_with_progress(
+            in_buf, in_len, channels, bh, bw, max_tier,
+            out_blocks, out_alphas, out_decoded_channels, 0, NULL
         );
-    }
-    if (in_buf[0] == V3_TAG) {
-        int32_t rc = rans_decode_blocks_v3_inner(in_buf, in_len, channels, bh, bw, out_blocks, out_alphas);
-        if (rc == 0 && out_decoded_channels) *out_decoded_channels = channels;
-        return rc;
     }
 #if !defined(NMR_DISABLE_LEGACY_V12)
     int32_t rc = rans_decode_blocks(in_buf, in_len, channels, bh, bw, out_blocks);
