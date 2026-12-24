@@ -595,11 +595,12 @@ def test_cpu_c99_quant_dequant_dct_mc_parity_against_numpy(monkeypatch):
         )
 
     # 2. DCT8 / IDCT8 parity across multiple-of-8 and non-multiple-of-8 dimensions
+    from nmr_live._codec_chunks import _pad_dct8_border_symmetric
+
     for shape in ((16, 60, 104), (16, 56, 104), (4, 13, 19), (2, 1, 1)):
         x = rng.normal(0.0, 1.2, size=shape).astype(np.float32)
         c, h, w = shape
-        ph, pw = (-h) % 8, (-w) % 8
-        xp = np.pad(x, ((0, 0), (0, ph), (0, pw)), mode="edge") if (ph or pw) else x
+        xp = _pad_dct8_border_symmetric(x)
         bh, bw = xp.shape[1] // 8, xp.shape[2] // 8
         blks_in = np.ascontiguousarray(xp.reshape(c, bh, 8, bw, 8).transpose(0, 1, 3, 2, 4), dtype=np.float32)
         dct_ref = (_D8_NP @ blks_in @ _D8_NP.T).astype(np.float32)
@@ -625,6 +626,97 @@ def test_cpu_c99_quant_dequant_dct_mc_parity_against_numpy(monkeypatch):
         rec_c = mc_reconstruct_mlx(prev, mvs_8, empty_sf, empty_sub)
         rec_np = _mc_reconstruct_numpy(prev, mvs_8, empty_sf, empty_sub)
         assert np.allclose(rec_c, rec_np, atol=1e-5)
+
+
+def test_dct8_per_block_symmetric_border_padding_remainders(monkeypatch):
+    import nmr_live._codec_chunks as chunks_mod
+    from nmr_live._codec_chunks import (
+        _dct8_encode_blocks,
+        _pad_dct8_border_symmetric,
+        _reflect_block_indices,
+    )
+    from nmr_live.mc_mlx import _D8_NP, _use_mlx, dct8_mlx, idct8_mlx
+    from nmr_live.rans import dct8_2d_c, idct8_2d_c
+
+    # 1. Exact half-sample periodic reflection index table for every remainder 1..7
+    expected_tables = {
+        1: [0, 0, 0, 0, 0, 0, 0, 0],
+        2: [0, 1, 1, 0, 0, 1, 1, 0],
+        3: [0, 1, 2, 2, 1, 0, 0, 1],
+        4: [0, 1, 2, 3, 3, 2, 1, 0],
+        5: [0, 1, 2, 3, 4, 4, 3, 2],
+        6: [0, 1, 2, 3, 4, 5, 5, 4],
+        7: [0, 1, 2, 3, 4, 5, 6, 6],
+    }
+    for rem, exp in expected_tables.items():
+        assert _reflect_block_indices(rem) == exp
+
+    rng = np.random.default_rng(202607)
+
+    # 2. Verify every remainder 1..7 on both axes (< 8 and 8 + rem), block isolation, and r=4 even symmetry
+    for rem in range(1, 8):
+        for h, w in ((rem, 8), (8, rem), (8 + rem, 8 + rem), (rem, rem)):
+            x = rng.normal(0.0, 1.5, size=(3, h, w)).astype(np.float32)
+            xp = _pad_dct8_border_symmetric(x)
+            bh, bw = xp.shape[1] // 8, xp.shape[2] // 8
+            blks_in = np.ascontiguousarray(
+                xp.reshape(3, bh, 8, bw, 8).transpose(0, 1, 3, 2, 4), dtype=np.float32
+            )
+            ref = (_D8_NP @ blks_in @ _D8_NP.T).astype(np.float32)
+
+            # C99 CPU forward DCT matches per-block periodic reflection
+            blks_cpu, hw_cpu = dct8_2d_c(x)
+            assert hw_cpu == (h, w)
+            assert np.allclose(blks_cpu, ref, atol=1e-5), f"CPU DCT8 mismatch for {(h, w)}"
+            rec_cpu = idct8_2d_c(blks_cpu, hw_cpu)
+            assert rec_cpu.shape == x.shape
+            assert np.allclose(rec_cpu, x, atol=1e-5)
+
+            # Verify block isolation: perturbing the previous 8x8 block must not affect the border block
+            if h > 8:
+                x_pert = x.copy()
+                x_pert[:, :8, :] += 100.0
+                blks_pert, _ = dct8_2d_c(x_pert)
+                assert np.allclose(blks_pert[:, -1, :, :, :], blks_cpu[:, -1, :, :, :], atol=1e-6)
+            if w > 8:
+                x_pert = x.copy()
+                x_pert[:, :, :8] -= 100.0
+                blks_pert, _ = dct8_2d_c(x_pert)
+                assert np.allclose(blks_pert[:, :, -1, :, :], blks_cpu[:, :, -1, :, :], atol=1e-6)
+
+            # Remainder 4 produces exact even symmetry -> all odd DCT-II frequencies are 0
+            if rem == 4 and h % 8 == 4:
+                assert np.max(np.abs(blks_cpu[:, -1, :, 1::2, :])) < 1e-5
+            if rem == 4 and w % 8 == 4:
+                assert np.max(np.abs(blks_cpu[:, :, -1, :, 1::2])) < 1e-5
+
+            # Simulated MLX path through _dct8_encode_blocks (verifies _pad_dct8_border_symmetric + hw preservation)
+            def _fake_mlx_dct8(arr: np.ndarray) -> tuple[np.ndarray, tuple[int, int]]:
+                c0, h0, w0 = arr.shape
+                assert h0 % 8 == 0 and w0 % 8 == 0
+                b_in = np.ascontiguousarray(
+                    arr.reshape(c0, h0 // 8, 8, w0 // 8, 8).transpose(0, 1, 3, 2, 4), dtype=np.float32
+                )
+                return (_D8_NP @ b_in @ _D8_NP.T).astype(np.float32), (h0, w0)
+
+            with monkeypatch.context() as mp:
+                mp.setattr(chunks_mod, "_use_mlx", lambda: True)
+                mp.setattr(chunks_mod, "dct8_mlx", _fake_mlx_dct8)
+                blks_sim, hw_sim = _dct8_encode_blocks(x)
+                assert hw_sim == (h, w)
+                assert np.allclose(blks_sim, blks_cpu, atol=1e-5)
+
+            # Real MLX parity when Apple Silicon MLX is available
+            with monkeypatch.context() as mp:
+                mp.setenv("NMR_MC_BACKEND", "mlx")
+                mp.delenv("NMR_FORCE_CPU", raising=False)
+                if _use_mlx():
+                    blks_mlx, hw_mlx = _dct8_encode_blocks(x)
+                    assert hw_mlx == (h, w)
+                    assert np.allclose(blks_mlx, blks_cpu, atol=1e-5)
+                    rec_mlx = idct8_mlx(blks_mlx, hw_mlx)
+                    assert rec_mlx.shape == x.shape
+                    assert np.allclose(rec_mlx, x, atol=1e-5)
 
 
 def test_mv8_1d_and_2d_median_predictors_and_adaptive_selection():

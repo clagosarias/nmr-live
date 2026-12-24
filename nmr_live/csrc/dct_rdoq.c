@@ -1123,8 +1123,14 @@ static inline int idct8_ac_is_zero(const float * restrict src) {
 }
 
 #if !defined(NMR_DECODER_ONLY)
+static inline int32_t reflect_block_idx(int32_t k, int32_t n) {
+    int32_t period = 2 * n;
+    int32_t t = k % period;
+    return (t < n) ? t : (period - 1 - t);
+}
+
 /* Forward orthonormal 8x8 2D DCT from `[c, h, w]` float32 into `[c, bh, bw, 8, 8]`
- * with fused edge-clamped padding for non-multiple-of-8 dimensions.
+ * with fused per-block periodic symmetric padding for non-multiple-of-8 dimensions.
  */
 NMR_API int32_t nmr_dct8_2d_cpu(
     const float *x_chw,
@@ -1154,15 +1160,17 @@ NMR_API int32_t nmr_dct8_2d_cpu(
                         dct8_1d_fwd(plane + (size_t)(y0 + r) * (size_t)w + (size_t)x0, tmp[r]);
                     }
                 } else {
+                    const int32_t r_lim = y_full ? 8 : (h - y0);
+                    const int32_t c_lim = x_full ? 8 : (w - x0);
                     for (int r = 0; r < 8; ++r) {
-                        int32_t ry = (y0 + r < h) ? (y0 + r) : (h - 1);
+                        int32_t ry = y0 + (y_full ? (int32_t)r : reflect_block_idx((int32_t)r, r_lim));
                         const float *prow = plane + (size_t)ry * (size_t)w;
                         float row_in[8];
                         if (x_full) {
                             memcpy(row_in, prow + x0, 8u * sizeof(float));
                         } else {
                             for (int col = 0; col < 8; ++col) {
-                                int32_t cx = (x0 + col < w) ? (x0 + col) : (w - 1);
+                                int32_t cx = x0 + reflect_block_idx((int32_t)col, c_lim);
                                 row_in[col] = prow[cx];
                             }
                         }
