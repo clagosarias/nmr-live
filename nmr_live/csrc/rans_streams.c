@@ -172,11 +172,15 @@ NMR_API int32_t rans_encode_int8_stream(
     ensure_rans_tables();
     const uint16_t *cdf = get_spike_laplace_cdf((uint8_t)pz, aq);
 
+    uint8_t work_stack[8192];
+    int8_t escs_stack[512];
     size_t wcap = (size_t)n_vals * 2u + 256u;
-    uint8_t *work = (uint8_t *)malloc(wcap);
-    int8_t *escs = (int8_t *)malloc((size_t)(n_esc + 1));
+    size_t ecap = (size_t)(n_esc + 1);
+    uint8_t *work = (wcap <= sizeof(work_stack)) ? work_stack : (uint8_t *)malloc(wcap);
+    int8_t *escs = (ecap <= sizeof(escs_stack)) ? escs_stack : (int8_t *)malloc(ecap);
     if (!work || !escs) {
-        free(work); free(escs);
+        if (work && work != work_stack) free(work);
+        if (escs && escs != escs_stack) free(escs);
         return -1;
     }
     int32_t ei = 0;
@@ -196,7 +200,8 @@ NMR_API int32_t rans_encode_int8_stream(
     int32_t rlen = (int32_t)(wend - ptr);
     int32_t need = 1 + 2 + 4 + n_esc + rlen;
     if (need > out_cap) {
-        free(work); free(escs);
+        if (work != work_stack) free(work);
+        if (escs != escs_stack) free(escs);
         return -1;
     }
     int32_t pos = 0;
@@ -213,7 +218,8 @@ NMR_API int32_t rans_encode_int8_stream(
     }
     memcpy(out_buf + pos, ptr, (size_t)rlen);
     pos += rlen;
-    free(work); free(escs);
+    if (work != work_stack) free(work);
+    if (escs != escs_stack) free(escs);
     return pos;
 }
 #endif
@@ -329,8 +335,9 @@ NMR_API int32_t rans_encode_split_flags(
     uint16_t cdf[3];
     build_bernoulli_cdf((uint8_t)p1, cdf);
 
+    uint8_t work_stack[4096];
     size_t wcap = (size_t)n_vals * 2u + 256u;
-    uint8_t *work = (uint8_t *)malloc(wcap);
+    uint8_t *work = (wcap <= sizeof(work_stack)) ? work_stack : (uint8_t *)malloc(wcap);
     if (!work) return -1;
 
     uint8_t *wend = work + wcap;
@@ -346,17 +353,17 @@ NMR_API int32_t rans_encode_split_flags(
 
     if (rans_need < raw_need) {
         if (rans_need > out_cap) {
-            free(work);
+            if (work != work_stack) free(work);
             return -1;
         }
         out_buf[0] = 2;
         out_buf[1] = (uint8_t)p1;
         memcpy(out_buf + 2, ptr, (size_t)rlen);
-        free(work);
+        if (work != work_stack) free(work);
         return rans_need;
     }
 
-    free(work);
+    if (work != work_stack) free(work);
     if (raw_need > out_cap) return -1;
     out_buf[0] = 1;
     memset(out_buf + 1, 0, (size_t)raw_bytes);

@@ -690,15 +690,12 @@ static inline int16_t clamp_i16_sym(float v) {
 static inline void v3_prob_update(v3_prob_t *prob, uint32_t bit) {
     uint32_t p1 = prob->p;
     uint32_t n = prob->n;
-    int sh = (int)V3_SHIFT_LUT[n];
-    if (bit) {
-        p1 += (PROB_SCALE - p1) >> sh;
-        if (p1 > PROB_SCALE - 1u) p1 = PROB_SCALE - 1u;
-    } else {
-        p1 -= p1 >> sh;
-        if (p1 < 1u) p1 = 1u;
-    }
-    prob->p = (uint16_t)p1;
+    uint32_t sh = (uint32_t)V3_SHIFT_LUT[n];
+    uint32_t p0 = PROB_SCALE - p1;
+    uint32_t mask = 0u - (uint32_t)(bit != 0u);
+    uint32_t p1_0 = p1 - (p1 >> sh);
+    uint32_t p1_1 = p1 + (p0 >> sh);
+    prob->p = (uint16_t)(p1_0 ^ ((p1_0 ^ p1_1) & mask));
     prob->n = (uint16_t)(n + (n < 31u));
 }
 
