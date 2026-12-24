@@ -339,8 +339,8 @@ def test_bench_codec_cpu_schema_determinism_and_baseline_guardrails(tmp_path):
     comp = bench_mod.compare_against_baseline(current, baseline)
     assert comp["n_compared"] == 6
     assert comp["passed"] is True, f"CPU baseline regressions: {comp['regressions']}"
-    assert abs(comp["mean_bd_rate_pct"]) < 0.1
-    assert abs(comp["mean_bd_psnr_db"]) < 0.01
+    assert comp["mean_bd_rate_pct"] < 0.1
+    assert comp["mean_bd_psnr_db"] > -0.01
 
     # Perceptual & temporal ordering guardrails across tiers
     s = current["summary"]

@@ -4,6 +4,12 @@
 
 #include "nmr_common.h"
 
+static inline int32_t reflect_block_idx(int32_t k, int32_t n) {
+    int32_t period = 2 * n;
+    int32_t t = k % period;
+    return (t < n) ? t : (period - 1 - t);
+}
+
 /* =========================================================================
  * Fused C99 8x8 DCT Rate-Distortion Motion Refinement (8x8 diamond, 4x4
  * quadrant diamond, and OBMC-aware 8x8 vs 4x4 split decision).
@@ -553,9 +559,10 @@ static float mc_dct8_rd_cost_block_8x8(
     int32_t y0[8], y1[8], x0[8], x1[8];
     float wy0[8], wy1[8], wx0[8], wx1[8];
 
+    const int32_t r_lim = (by0 + 8 <= h) ? 8 : (h - by0);
+    const int32_t c_lim = (bx0 + 8 <= w) ? 8 : (w - bx0);
     for (int r = 0; r < 8; ++r) {
-        int32_t y = by0 + r;
-        if (y >= h) y = h - 1;
+        int32_t y = by0 + ((r_lim == 8) ? (int32_t)r : reflect_block_idx((int32_t)r, r_lim));
         py[r] = y;
         int32_t sy = mc_clamp_i32(subpel_scale * y + mvy, 0, max_sy);
         int32_t iy0 = sy >> shift;
@@ -566,8 +573,7 @@ static float mc_dct8_rd_cost_block_8x8(
         wy0[r] = 1.0f - wy1[r];
     }
     for (int col = 0; col < 8; ++col) {
-        int32_t x = bx0 + col;
-        if (x >= w) x = w - 1;
+        int32_t x = bx0 + ((c_lim == 8) ? (int32_t)col : reflect_block_idx((int32_t)col, c_lim));
         px[col] = x;
         int32_t sx = mc_clamp_i32(subpel_scale * x + mvx, 0, max_sx);
         int32_t ix0 = sx >> shift;
@@ -661,9 +667,10 @@ static inline void mc_bilinear_build_4x4_tables(
     const int32_t max_sy = subpel_scale * h - 1;
     const int32_t max_sx = subpel_scale * w - 1;
 
+    const int32_t r_lim = (by0 + 8 <= h) ? 8 : (h - by0);
+    const int32_t c_lim = (bx0 + 8 <= w) ? 8 : (w - bx0);
     for (int r = 0; r < 8; ++r) {
-        int32_t y = by0 + r;
-        if (y >= h) y = h - 1;
+        int32_t y = by0 + ((r_lim == 8) ? (int32_t)r : reflect_block_idx((int32_t)r, r_lim));
         tbl->py[r] = y;
         int32_t qy = (y - by0) >> 2;
         tbl->qy_arr[r] = qy;
@@ -675,8 +682,7 @@ static inline void mc_bilinear_build_4x4_tables(
         }
     }
     for (int col = 0; col < 8; ++col) {
-        int32_t x = bx0 + col;
-        if (x >= w) x = w - 1;
+        int32_t x = bx0 + ((c_lim == 8) ? (int32_t)col : reflect_block_idx((int32_t)col, c_lim));
         tbl->px[col] = x;
         int32_t qx = (x - bx0) >> 2;
         tbl->qx_arr[col] = qx;
@@ -861,15 +867,15 @@ static void mc_refine_quadrants_cached(
     float cur_c4;
 
     if (has_cached_base) {
+        const int32_t r_lim = (by0 + 8 <= h) ? 8 : (h - by0);
+        const int32_t c_lim = (bx0 + 8 <= w) ? 8 : (w - bx0);
         for (int r = 0; r < 8; ++r) {
-            int32_t y = by0 + r;
-            if (y >= h) y = h - 1;
+            int32_t y = by0 + ((r_lim == 8) ? (int32_t)r : reflect_block_idx((int32_t)r, r_lim));
             tbl.py[r] = y;
             tbl.qy_arr[r] = (y - by0) >> 2;
         }
         for (int col = 0; col < 8; ++col) {
-            int32_t x = bx0 + col;
-            if (x >= w) x = w - 1;
+            int32_t x = bx0 + ((c_lim == 8) ? (int32_t)col : reflect_block_idx((int32_t)col, c_lim));
             tbl.px[col] = x;
             tbl.qx_arr[col] = (x - bx0) >> 2;
         }
@@ -1061,14 +1067,14 @@ static float mc_dct8_rd_cost_from_pred(
         return dist + lam_rdoq * ((float)nnz * 2.2f + (float)l1 * 1.1f);
     }
 
+    const int32_t r_lim = (by0 + 8 <= h) ? 8 : (h - by0);
+    const int32_t c_lim = (bx0 + 8 <= w) ? 8 : (w - bx0);
     int32_t py[8], px[8];
     for (int r = 0; r < 8; ++r) {
-        int32_t y = by0 + r;
-        py[r] = (y < h) ? y : (h - 1);
+        py[r] = by0 + ((r_lim == 8) ? (int32_t)r : reflect_block_idx((int32_t)r, r_lim));
     }
     for (int col = 0; col < 8; ++col) {
-        int32_t x = bx0 + col;
-        px[col] = (x < w) ? x : (w - 1);
+        px[col] = bx0 + ((c_lim == 8) ? (int32_t)col : reflect_block_idx((int32_t)col, c_lim));
     }
 
     for (int32_t ch = 0; ch < c; ++ch) {
