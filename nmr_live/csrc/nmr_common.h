@@ -392,6 +392,19 @@ extern NMR_API int32_t rans_decode_blocks_2d_with_alphas_tier(
     float *out_alphas,
     int32_t *out_decoded_channels
 );
+extern int32_t rans_decode_blocks_v3_with_progress(
+    const uint8_t *in_buf,
+    int32_t in_len,
+    int32_t channels,
+    int32_t bh,
+    int32_t bw,
+    int32_t max_tier,
+    int16_t *out_blocks,
+    float *out_alphas,
+    int32_t *out_decoded_channels,
+    int32_t ch_offset,
+    int32_t *ready_ch
+);
 extern NMR_API int32_t rans_decode_int8_stream(
     const uint8_t *in_buf,
     int32_t in_len,
