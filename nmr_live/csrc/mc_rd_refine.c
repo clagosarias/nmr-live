@@ -1043,6 +1043,8 @@ static void mc_refine_quadrants_cached(
         const int32_t qy_target = q >> 1;
         const int32_t qx_target = q & 1;
         if (by0 + qy_target * 4 >= h || bx0 + qx_target * 4 >= w) {
+            q_dy[q] = 0;
+            q_dx[q] = 0;
             continue;
         }
         /* Identify which rows/cols in 0..7 belong to quadrant q (handles edge-clamped frames) */
@@ -1362,13 +1364,20 @@ static void mc_refine_search_worker(int tid, int n_threads, void *vctx) {
 
             /* Step 2: Adjust 4x4 sub-vector deltas to preserve absolute positions */
             int8_t *blk_sub = ctx->cand_sub_deltas + (size_t)idx8 * 8u;
+            const int32_t by0 = gi * 8;
+            const int32_t bx0 = gj * 8;
             int32_t q_dy[4], q_dx[4];
             if (ctx->had_init_split[idx8] != 0) {
                 const int32_t shift_y = oy - ny;
                 const int32_t shift_x = ox - nx;
                 for (int q = 0; q < 4; ++q) {
-                    q_dy[q] = mc_clamp_i32((int32_t)blk_sub[q * 2 + 0] + shift_y, -127, 127);
-                    q_dx[q] = mc_clamp_i32((int32_t)blk_sub[q * 2 + 1] + shift_x, -127, 127);
+                    if (by0 + (q >> 1) * 4 >= ctx->h || bx0 + (q & 1) * 4 >= ctx->w) {
+                        q_dy[q] = 0;
+                        q_dx[q] = 0;
+                    } else {
+                        q_dy[q] = mc_clamp_i32((int32_t)blk_sub[q * 2 + 0] + shift_y, -127, 127);
+                        q_dx[q] = mc_clamp_i32((int32_t)blk_sub[q * 2 + 1] + shift_x, -127, 127);
+                    }
                 }
             } else {
                 for (int q = 0; q < 4; ++q) {
@@ -1401,9 +1410,11 @@ static void mc_refine_search_worker(int tid, int n_threads, void *vctx) {
                 );
 
                 for (int q = 0; q < 4; ++q) {
-                    int32_t qy_start = gi * 8 + (q >> 1) * 4;
-                    int32_t qx_start = gj * 8 + (q & 1) * 4;
+                    int32_t qy_start = by0 + (q >> 1) * 4;
+                    int32_t qx_start = bx0 + (q & 1) * 4;
                     if (qy_start >= ctx->h || qx_start >= ctx->w) {
+                        q_dy[q] = 0;
+                        q_dx[q] = 0;
                         continue;
                     }
                     const int32_t orig_dy = q_dy[q];
@@ -1477,8 +1488,13 @@ static void mc_refine_split_worker(int tid, int n_threads, void *vctx) {
         for (int32_t gj = 0; gj < gw8; ++gj) {
             const int32_t idx8 = gi * gw8 + gj;
             const int8_t *blk_sub = ctx->cand_sub_deltas + (size_t)idx8 * 8u;
+            const int32_t by0 = gi * 8;
+            const int32_t bx0 = gj * 8;
             int32_t sub_l1 = 0;
             for (int q = 0; q < 4; ++q) {
+                if (by0 + (q >> 1) * 4 >= ctx->h || bx0 + (q & 1) * 4 >= ctx->w) {
+                    continue;
+                }
                 int32_t dy = (int32_t)blk_sub[q * 2 + 0];
                 int32_t dx = (int32_t)blk_sub[q * 2 + 1];
                 sub_l1 += (dy < 0 ? -dy : dy) + (dx < 0 ? -dx : dx);

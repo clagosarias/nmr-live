@@ -1374,6 +1374,138 @@ def test_mc_refine_dct8_rd_c_shapes_clamping_scale4_and_thread_determinism(monke
         mc_refine_dct8_rd_c(prev_e, cur_e, mv8_edge, sf_edge, sub_edge, step_t=0.22, lam_rdoq=0.01, subpel_scale=3)
 
 
+def test_mc_refine_dct8_rd_c_zeros_oob_4x4_sub_deltas():
+    """Verify out-of-bounds 4x4 quadrant sub-deltas are always (0, 0) and never trigger spurious splits."""
+    from nmr_live.codec import _V2_RDOQ_LAM, QUALITY_TIERS_V2
+    from nmr_live.rans import estimate_adaptive_mc_c, mc_reconstruct_c, mc_refine_dct8_rd_c
+
+    rng = np.random.default_rng(20261225)
+    step_t = QUALITY_TIERS_V2[3]
+    lam_rdoq = _V2_RDOQ_LAM * step_t * step_t
+
+    def _assert_oob_sub_deltas_zero(h: int, w: int, sf: np.ndarray, sub: np.ndarray) -> None:
+        gh8, gw8 = sf.shape
+        sub_idx = 0
+        for gi in range(gh8):
+            for gj in range(gw8):
+                if sf[gi, gj] == 0:
+                    continue
+                by0 = gi * 8
+                bx0 = gj * 8
+                for q in range(4):
+                    qy_start = by0 + (q >> 1) * 4
+                    qx_start = bx0 + (q & 1) * 4
+                    if qy_start >= h or qx_start >= w:
+                        assert tuple(int(v) for v in sub[sub_idx + q]) == (0, 0), (
+                            f"Non-zero OOB sub-delta {sub[sub_idx + q].tolist()} at "
+                            f"(h={h}, w={w}, gi={gi}, gj={gj}, q={q})"
+                        )
+                sub_idx += 4
+        assert sub_idx == sub.shape[0]
+
+    # 1. Non-multiple-of-8 height (H=60, W=104), width (H=16, W=20), both (H=19, W=25),
+    #    smaller than 8x8 (H=5, W=7), and C > 32 uncached fallback (C=36, H=12, W=20).
+    cases = [
+        (16, 60, 104),
+        (16, 16, 20),
+        (4, 19, 25),
+        (3, 5, 7),
+        (36, 12, 20),
+        (36, 12, 16),
+    ]
+    for c, h, w in cases:
+        prev = rng.normal(0.0, 1.0, size=(c, h, w)).astype(np.float32)
+        cur = np.roll(prev, shift=(1, -1), axis=(1, 2)) + rng.normal(0.0, 0.08, size=(c, h, w)).astype(np.float32)
+        # Create opposing quadrant motion inside the frame so splits occur naturally
+        if h >= 8 and w >= 8:
+            cur[:, 0:4, 0:4] = np.roll(prev, shift=(2, 2), axis=(1, 2))[:, 0:4, 0:4]
+            cur[:, h - 4 : h, 0:4] = np.roll(prev, shift=(-2, 2), axis=(1, 2))[:, h - 4 : h, 0:4]
+
+        _, mv8_init, sf_init, sub_init = estimate_adaptive_mc_c(
+            prev,
+            cur,
+            search_radius=6,
+            lam_split=0.0,
+            lam_mv=6.0 * step_t * step_t,
+            subpel_scale=4,
+            obmc=False,
+        )
+        pred_ref, mv8_ref, sf_ref, sub_ref = mc_refine_dct8_rd_c(
+            prev,
+            cur,
+            mv8_init,
+            sf_init,
+            sub_init,
+            step_t=step_t,
+            lam_rdoq=lam_rdoq,
+            subpel_scale=4,
+        )
+        _assert_oob_sub_deltas_zero(h, w, sf_ref, sub_ref)
+        pred_check = mc_reconstruct_c(prev, mv8_ref, sf_ref, sub_ref, subpel_scale=4, obmc=True)
+        assert np.array_equal(pred_ref, pred_check)
+
+        # Force all blocks to have initial splits with non-zero stale OOB sub-deltas and an off-by-1
+        # initial 8x8 MV so Step 1 shifts (oy - ny, ox - nx) != (0, 0) on border blocks.
+        gh8, gw8 = (h + 7) // 8, (w + 7) // 8
+        mv8_shifted = np.clip(mv8_init.astype(np.int32) + 1, -24, 24).astype(np.int8)
+        sf_all = np.ones((gh8, gw8), dtype=np.int8)
+        sub_stale = np.zeros((gh8 * gw8 * 4, 2), dtype=np.int8)
+        for gi in range(gh8):
+            for gj in range(gw8):
+                base_q = (gi * gw8 + gj) * 4
+                for q in range(4):
+                    if gi * 8 + (q >> 1) * 4 >= h or gj * 8 + (q & 1) * 4 >= w:
+                        sub_stale[base_q + q] = (7, -5)
+        pred_s, mv8_s, sf_s, sub_s = mc_refine_dct8_rd_c(
+            prev,
+            cur,
+            mv8_shifted,
+            sf_all,
+            sub_stale,
+            step_t=step_t,
+            lam_rdoq=lam_rdoq,
+            subpel_scale=4,
+        )
+        _assert_oob_sub_deltas_zero(h, w, sf_s, sub_s)
+        pred_s_check = mc_reconstruct_c(prev, mv8_s, sf_s, sub_s, subpel_scale=4, obmc=True)
+        assert np.array_equal(pred_s, pred_s_check)
+
+    # 2. Border blocks with identical prev == cur (zero in-bounds deltas) and non-zero initial OOB
+    #    deltas + shifted 8x8 MV must not split on either cached (C <= 32) or uncached (C > 32) paths.
+    for c, h, w in [(16, 60, 104), (16, 16, 20), (4, 19, 25), (3, 5, 7), (36, 12, 20)]:
+        prev = rng.normal(0.0, 1.0, size=(c, h, w)).astype(np.float32)
+        cur = prev.copy()
+        gh8, gw8 = (h + 7) // 8, (w + 7) // 8
+        # Initial 8x8 MV = (1, 0) will refine back to (0, 0), creating shift_y = 1 in Step 2.
+        mv8_init = np.zeros((gh8, gw8, 2), dtype=np.int8)
+        mv8_init[..., 0] = 1
+        sf_init = np.ones((gh8, gw8), dtype=np.int8)
+        sub_init = np.zeros((gh8 * gw8 * 4, 2), dtype=np.int8)
+        for gi in range(gh8):
+            for gj in range(gw8):
+                base_q = (gi * gw8 + gj) * 4
+                for q in range(4):
+                    if gi * 8 + (q >> 1) * 4 >= h or gj * 8 + (q & 1) * 4 >= w:
+                        sub_init[base_q + q] = (3, -4)
+                    else:
+                        # Compensate mv8_init=(1,0) so in-bounds absolute MV is (0,0) -> shifts to (0,0) in Step 2
+                        sub_init[base_q + q] = (-1, 0)
+
+        pred_z, mv8_z, sf_z, sub_z = mc_refine_dct8_rd_c(
+            prev,
+            cur,
+            mv8_init,
+            sf_init,
+            sub_init,
+            step_t=step_t,
+            lam_rdoq=lam_rdoq,
+            subpel_scale=4,
+        )
+        assert int(np.sum(sf_z)) == 0, f"Spurious split on border block for {(c, h, w)}: sf={sf_z}"
+        assert sub_z.shape == (0, 2)
+        assert np.array_equal(pred_z, mc_reconstruct_c(prev, mv8_z, sf_z, sub_z, subpel_scale=4, obmc=True))
+
+
 def test_mc_reconstruct_f32_scratch_reuse_parity_and_edge_cases():
     """Verify bit-exact parity of mc_reconstruct_f32_scratch reused across resolutions, OBMC modes, and error cases."""
     import ctypes
