@@ -13,6 +13,40 @@
 
 #define V3_WIRE_FLAGS_MASK (V3_FLAG_DC_DPCM | V3_FLAG_CHANNEL_SKIP)
 
+#if defined(__GNUC__) || defined(__clang__)
+#define V3_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define V3_UNLIKELY(x) (x)
+#endif
+
+/* TU-local LUT copies avoid @GOTPCREL loads in hot encode/decode loops. */
+static const uint8_t s_v3_zigzag[64] = {
+     0,  1,  8,  2,  9, 16,  3, 10,
+    17, 24,  4, 11, 18, 25, 32,  5,
+    12, 19, 26, 33, 40,  6, 13, 20,
+    27, 34, 41, 48,  7, 14, 21, 28,
+    35, 42, 49, 56, 15, 22, 29, 36,
+    43, 50, 57, 23, 30, 37, 44, 51,
+    58, 31, 38, 45, 52, 59, 39, 46,
+    53, 60, 47, 54, 61, 55, 62, 63,
+};
+
+static const uint8_t s_v3_band[64] = {
+    0,
+    1, 1,
+    2, 2, 2, 2, 2, 2, 2,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
+};
+
+static const uint8_t s_v3_shift[32] = {
+    2, 2, 2, 2,
+    3, 3, 3, 3, 3, 3, 3, 3,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    5, 5, 5, 5,
+};
+
 #if !defined(NMR_DECODER_ONLY)
 typedef struct {
     uint16_t *data;
@@ -133,60 +167,20 @@ NMR_ALWAYS_INLINE uint32_t v3_dec_bin_fast(
     uint32_t cf = s & (PROB_SCALE - 1u);
     uint32_t p1 = prob->p;
     uint32_t n = prob->n;
-    uint32_t sh = (uint32_t)V3_SHIFT_LUT[n];
+    uint32_t sh = (uint32_t)s_v3_shift[n];
     uint32_t p0 = PROB_SCALE - p1;
     uint32_t bit = (uint32_t)(cf >= p0);
-    uint32_t mask = 0u - bit;
-    uint32_t freq = p0 ^ ((p0 ^ p1) & mask);
-    s = freq * (s >> PROB_BITS) + cf - (p0 & mask);
+    uint32_t freq = bit ? p1 : p0;
+    uint32_t cf_adj = bit ? (cf - p0) : cf;
+    s = freq * (s >> PROB_BITS) + cf_adj;
     uint32_t p1_0 = p1 - (p1 >> sh);
     uint32_t p1_1 = p1 + (p0 >> sh);
-    prob->p = (uint16_t)(p1_0 ^ ((p1_0 ^ p1_1) & mask));
+    prob->p = (uint16_t)(bit ? p1_1 : p1_0);
     prob->n = (uint16_t)(n + (n < 31u));
     const uint8_t *p = *ptr;
-    if (s < RANS_L) {
+    if (V3_UNLIKELY(s < RANS_L)) {
         s = (s << 8) | (uint32_t)(*p++);
-        if (s < RANS_L) {
-            s = (s << 8) | (uint32_t)(*p++);
-        }
-    }
-    *ptr = p;
-    *state = s;
-    return bit;
-}
-
-static inline uint32_t v3_dec_bin(
-    uint32_t *state, v3_prob_t *prob, const uint8_t **ptr, const uint8_t *end, int *err
-) {
-    uint32_t s = *state;
-    uint32_t cf = s & (PROB_SCALE - 1u);
-    uint32_t p1 = prob->p;
-    uint32_t n = prob->n;
-    uint32_t sh = (uint32_t)V3_SHIFT_LUT[n];
-    uint32_t p0 = PROB_SCALE - p1;
-    uint32_t bit = (uint32_t)(cf >= p0);
-    uint32_t mask = 0u - bit;
-    uint32_t freq = p0 ^ ((p0 ^ p1) & mask);
-    s = freq * (s >> PROB_BITS) + cf - (p0 & mask);
-    uint32_t p1_0 = p1 - (p1 >> sh);
-    uint32_t p1_1 = p1 + (p0 >> sh);
-    prob->p = (uint16_t)(p1_0 ^ ((p1_0 ^ p1_1) & mask));
-    prob->n = (uint16_t)(n + (n < 31u));
-    const uint8_t *p = *ptr;
-    if (s < RANS_L) {
-        if (p >= end) {
-            *err = 1;
-            *state = s;
-            return bit;
-        }
-        s = (s << 8) | (uint32_t)(*p++);
-        if (s < RANS_L) {
-            if (p >= end) {
-                *err = 1;
-                *ptr = p;
-                *state = s;
-                return bit;
-            }
+        if (V3_UNLIKELY(s < RANS_L)) {
             s = (s << 8) | (uint32_t)(*p++);
         }
     }
@@ -201,25 +195,7 @@ NMR_ALWAYS_INLINE uint32_t v3_dec_bypass_fast(
     uint32_t s = *state;
     uint32_t bit = (s >> (PROB_BITS - 1u)) & 1u;
     s = ((s >> 1) & ~((PROB_SCALE >> 1) - 1u)) | (s & ((PROB_SCALE >> 1) - 1u));
-    if (s < RANS_L) {
-        s = (s << 8) | (uint32_t)(*(*ptr)++);
-    }
-    *state = s;
-    return bit;
-}
-
-static inline uint32_t v3_dec_bypass(
-    uint32_t *state, const uint8_t **ptr, const uint8_t *end, int *err
-) {
-    uint32_t s = *state;
-    uint32_t bit = (s >> (PROB_BITS - 1u)) & 1u;
-    s = ((s >> 1) & ~((PROB_SCALE >> 1) - 1u)) | (s & ((PROB_SCALE >> 1) - 1u));
-    if (s < RANS_L) {
-        if (*ptr >= end) {
-            *err = 1;
-            *state = s;
-            return bit;
-        }
+    if (V3_UNLIKELY(s < RANS_L)) {
         s = (s << 8) | (uint32_t)(*(*ptr)++);
     }
     *state = s;
@@ -276,34 +252,6 @@ NMR_ALWAYS_INLINE int v3_dec_eob_fast(
     return eob;
 }
 
-static inline int v3_dec_eob(
-    uint32_t *state, v3_ctx_t *ctx, const uint8_t **ptr, const uint8_t *end, int max_eob, int *err
-) {
-    int pt = 6;
-    for (int i = 0; i < 6; ++i) {
-        if (v3_dec_bin(state, &ctx->eob_pt[i], ptr, end, err) == 0u) {
-            pt = i;
-            break;
-        }
-    }
-    int eob;
-    if (pt <= 1) {
-        eob = pt;
-    } else {
-        int n_extra = pt - 1;
-        int rem = 0;
-        for (int b = n_extra - 1; b >= 0; --b) {
-            rem = (rem << 1) | (int)v3_dec_bin(state, &ctx->eob_extra[pt - 2][b], ptr, end, err);
-        }
-        eob = (1 << n_extra) + rem;
-    }
-    if (eob > max_eob) {
-        *err = 1;
-        return max_eob;
-    }
-    return eob;
-}
-
 #if !defined(NMR_DECODER_ONLY)
 static inline uint16_t *v3_enc_eg0(uint16_t *ep, v3_ctx_t *ctx, uint32_t rem) {
     uint32_t u = rem + 1u;
@@ -341,27 +289,6 @@ NMR_ALWAYS_INLINE uint32_t v3_dec_eg0_fast(
     uint32_t u = 1u;
     for (int b = nb - 1; b >= 0; --b) {
         u = (u << 1) | v3_dec_bypass_fast(state, ptr);
-    }
-    return u - 1u;
-}
-
-static inline uint32_t v3_dec_eg0(
-    uint32_t *state, v3_ctx_t *ctx, const uint8_t **ptr, const uint8_t *end, int *err
-) {
-    int nb = 0;
-    while (nb <= 16) {
-        uint32_t bit = (nb < 4) ? v3_dec_bin(state, &ctx->eg_prefix[nb], ptr, end, err)
-                                : v3_dec_bypass(state, ptr, end, err);
-        if (bit) break;
-        nb++;
-    }
-    if (nb > 16) {
-        *err = 1;
-        return 0u;
-    }
-    uint32_t u = 1u;
-    for (int b = nb - 1; b >= 0; --b) {
-        u = (u << 1) | v3_dec_bypass(state, ptr, end, err);
     }
     return u - 1u;
 }
@@ -427,34 +354,6 @@ NMR_ALWAYS_INLINE int32_t v3_dec_mag_sign_fast(
         }
     }
     uint32_t sign = v3_dec_bypass_fast(state, ptr);
-    return sign ? -(int32_t)mag : (int32_t)mag;
-}
-
-static inline int32_t v3_dec_mag_sign(
-    uint32_t *state,
-    v3_ctx_t *ctx,
-    v3_prob_t *gt1,
-    v3_prob_t *gt2,
-    v3_prob_t *gt3,
-    v3_prob_t *gt4,
-    const uint8_t **ptr,
-    const uint8_t *end,
-    int *err
-) {
-    uint32_t mag = 1u;
-    if (v3_dec_bin(state, gt1, ptr, end, err)) {
-        mag = 2u;
-        if (v3_dec_bin(state, gt2, ptr, end, err)) {
-            mag = 3u;
-            if (v3_dec_bin(state, gt3, ptr, end, err)) {
-                mag = 4u;
-                if (v3_dec_bin(state, gt4, ptr, end, err)) {
-                    mag = 5u + v3_dec_eg0(state, ctx, ptr, end, err);
-                }
-            }
-        }
-    }
-    uint32_t sign = v3_dec_bypass(state, ptr, end, err);
     return sign ? -(int32_t)mag : (int32_t)mag;
 }
 
@@ -628,7 +527,7 @@ static int rans_encode_blocks_v3_evgen(
                 }
                 int last_nz = z_start;
                 for (int z = 63; z >= z_start; --z) {
-                    if (blk[ZIGZAG_UV[z]] != 0) {
+                    if (blk[s_v3_zigzag[z]] != 0) {
                         last_nz = z;
                         break;
                     }
@@ -638,8 +537,8 @@ static int rans_encode_blocks_v3_evgen(
                 if (channel_skip) prev_ac[b] = 1u;
                 ep = v3_enc_eob(ep, &ctx, last_nz - z_start);
                 for (int z = z_start; z < last_nz; ++z) {
-                    int16_t v = blk[ZIGZAG_UV[z]];
-                    int bd = BAND_OF_ZIG[z];
+                    int16_t v = blk[s_v3_zigzag[z]];
+                    int bd = (int)s_v3_band[z];
                     if (v == 0) {
                         ep = v3_enc_bin(ep, &ctx.sig[bd], 0u);
                     } else {
@@ -651,11 +550,11 @@ static int rans_encode_blocks_v3_evgen(
                         );
                     }
                 }
-                int last_bd = BAND_OF_ZIG[last_nz];
+                int last_bd = (int)s_v3_band[last_nz];
                 ep = v3_enc_mag_sign(
                     ep, &ctx,
                     &ctx.gt1[last_bd], &ctx.gt2[last_bd], &ctx.gt3[last_bd], &ctx.gt4[last_bd],
-                    (int32_t)blk[ZIGZAG_UV[last_nz]]
+                    (int32_t)blk[s_v3_zigzag[last_nz]]
                 );
             }
         }
@@ -689,14 +588,28 @@ static int32_t rans_encode_blocks_v3_emit(
     uint8_t *ptr = work_end;
     uint32_t state = RANS_L;
 
+    const uint32_t *const rcp_mult = s_rcp_mult;
+    const uint8_t *const rcp_shift = s_rcp_shift;
     const uint16_t *ev_data = eb_ptr->data;
     for (size_t i = eb_ptr->len; i > 0u; --i) {
-        uint16_t ev = ev_data[i - 1u];
+        uint32_t ev = (uint32_t)ev_data[i - 1u];
         uint32_t bit = ev & 1u;
         uint32_t p1 = ev >> 1;
-        uint32_t freq = bit ? p1 : (PROB_SCALE - p1);
-        uint32_t start = bit ? (PROB_SCALE - p1) : 0u;
-        rans_enc_put(&state, (uint16_t)start, (uint16_t)freq, &ptr);
+        uint32_t p0 = PROB_SCALE - p1;
+        uint32_t freq = bit ? p1 : p0;
+        uint32_t start = bit ? p0 : 0u;
+        uint32_t x_max = ((RANS_L >> PROB_BITS) << 8) * freq;
+        if (V3_UNLIKELY(state >= x_max)) {
+            *(--ptr) = (uint8_t)(state & 0xFFu);
+            state >>= 8;
+            if (V3_UNLIKELY(state >= x_max)) {
+                *(--ptr) = (uint8_t)(state & 0xFFu);
+                state >>= 8;
+            }
+        }
+        uint32_t q = (uint32_t)(((uint64_t)state * (uint64_t)rcp_mult[freq]) >> rcp_shift[freq]);
+        uint32_t r = state - q * freq;
+        state = (q << PROB_BITS) + r + start;
     }
     rans_enc_flush(state, &ptr);
 
@@ -1023,6 +936,36 @@ NMR_API int32_t rans_encode_blocks_v3(
     return base_len;
 }
 
+#if !defined(__wasm__)
+typedef struct {
+    const int16_t *blocks;
+    int32_t bh;
+    int32_t bw;
+    int32_t n_blocks;
+    int32_t use_dc_dpcm;
+    int32_t tier_ends[V3_PROG_NUM_TIERS];
+    uint8_t *tier_bufs[V3_PROG_NUM_TIERS];
+    int32_t tier_cap;
+    int32_t tier_lens[V3_PROG_NUM_TIERS];
+} v3_prog_enc_ctx_t;
+
+static void v3_prog_enc_worker(int tid, int n_threads, void *arg) {
+    v3_prog_enc_ctx_t *c = (v3_prog_enc_ctx_t *)arg;
+    for (int t = tid; t < V3_PROG_NUM_TIERS; t += n_threads) {
+        int32_t c0 = (t == 0) ? 0 : c->tier_ends[t - 1];
+        int32_t ct = c->tier_ends[t] - c0;
+        if (ct <= 0) {
+            c->tier_lens[t] = 0;
+            continue;
+        }
+        const int16_t *t_blocks = c->blocks + (size_t)c0 * (size_t)c->n_blocks * 64u;
+        c->tier_lens[t] = rans_encode_blocks_v3(
+            t_blocks, ct, c->bh, c->bw, c->use_dc_dpcm, c->tier_bufs[t], c->tier_cap
+        );
+    }
+}
+#endif
+
 /* Encode `[C, bh, bw, 64]` natural-order int16 DCT blocks into a 3-tier
  * prefix-decodable Progressive KLT payload (tag `0x04`, `V3_PROG_TAG`).
  * Tier boundaries follow `nmr_prog_tier_bounds(channels)`:
@@ -1060,13 +1003,90 @@ NMR_API int32_t rans_encode_blocks_v3_progressive(
     int32_t tier_ends[V3_PROG_NUM_TIERS];
     nmr_prog_tier_bounds(channels, tier_ends);
 
-    uint8_t *tmp = v3_tls_ensure_bytes(&s_tls_prog_tmp, &s_tls_prog_tmp_cap, (size_t)out_cap);
+    int32_t tier_lens[V3_PROG_NUM_TIERS] = {0, 0, 0};
+    int32_t tmp_pos = 0;
+    uint8_t *tmp = NULL;
+
+#if !defined(__wasm__)
+    int active_tiers = 0;
+    for (int t = 0; t < V3_PROG_NUM_TIERS; ++t) {
+        int32_t c0 = (t == 0) ? 0 : tier_ends[t - 1];
+        if (tier_ends[t] - c0 > 0) active_tiers++;
+    }
+    int n_eff = nmr_effective_thread_count();
+    if (active_tiers >= 2 && channels <= 20 && n_eff >= 2 &&
+        (size_t)out_cap <= SIZE_MAX / (size_t)V3_PROG_NUM_TIERS) {
+        uint8_t *ptmp = v3_tls_ensure_bytes(
+            &s_tls_prog_tmp, &s_tls_prog_tmp_cap, (size_t)V3_PROG_NUM_TIERS * (size_t)out_cap
+        );
+        if (ptmp) {
+            ensure_rans_tables();
+            v3_prog_enc_ctx_t pctx;
+            pctx.blocks = blocks;
+            pctx.bh = bh;
+            pctx.bw = bw;
+            pctx.n_blocks = n_blocks;
+            pctx.use_dc_dpcm = use_dc_dpcm;
+            pctx.tier_cap = out_cap;
+            for (int t = 0; t < V3_PROG_NUM_TIERS; ++t) {
+                pctx.tier_ends[t] = tier_ends[t];
+                pctx.tier_bufs[t] = ptmp + (size_t)t * (size_t)out_cap;
+                pctx.tier_lens[t] = 0;
+            }
+            int req_threads = (n_eff < active_tiers) ? n_eff : active_tiers;
+            nmr_pool_dispatch(v3_prog_enc_worker, &pctx, req_threads);
+
+            int64_t total_tier_bytes = 0;
+            int long_len = 0;
+            for (int t = 0; t < V3_PROG_NUM_TIERS; ++t) {
+                int32_t c0 = (t == 0) ? 0 : tier_ends[t - 1];
+                int32_t ct = tier_ends[t] - c0;
+                if (ct > 0 && pctx.tier_lens[t] < 1) {
+                    return -1;
+                }
+                tier_lens[t] = pctx.tier_lens[t];
+                total_tier_bytes += (int64_t)tier_lens[t];
+                if (tier_lens[t] > 0xFFFF) {
+                    long_len = 1;
+                }
+            }
+            int32_t hdr_len = 2 + V3_PROG_NUM_TIERS * (long_len ? 4 : 2);
+            if (total_tier_bytes > (int64_t)out_cap - (int64_t)hdr_len) {
+                return -1;
+            }
+
+            int32_t pos = 0;
+            out_buf[pos++] = (uint8_t)V3_PROG_TAG;
+            out_buf[pos++] = (uint8_t)((uint32_t)(V3_PROG_NUM_TIERS - 1) |
+                                       (long_len ? V3_PROG_FLAG_LONG_LEN : 0u));
+            for (int t = 0; t < V3_PROG_NUM_TIERS; ++t) {
+                uint32_t v = (uint32_t)tier_lens[t];
+                if (long_len) {
+                    out_buf[pos++] = (uint8_t)((v >> 24) & 0xFFu);
+                    out_buf[pos++] = (uint8_t)((v >> 16) & 0xFFu);
+                    out_buf[pos++] = (uint8_t)((v >> 8) & 0xFFu);
+                    out_buf[pos++] = (uint8_t)(v & 0xFFu);
+                } else {
+                    out_buf[pos++] = (uint8_t)((v >> 8) & 0xFFu);
+                    out_buf[pos++] = (uint8_t)(v & 0xFFu);
+                }
+            }
+            for (int t = 0; t < V3_PROG_NUM_TIERS; ++t) {
+                if (tier_lens[t] > 0) {
+                    memcpy(out_buf + pos, pctx.tier_bufs[t], (size_t)tier_lens[t]);
+                    pos += tier_lens[t];
+                }
+            }
+            return pos;
+        }
+    }
+#endif
+
+    tmp = v3_tls_ensure_bytes(&s_tls_prog_tmp, &s_tls_prog_tmp_cap, (size_t)out_cap);
     if (!tmp) {
         return -1;
     }
 
-    int32_t tier_lens[V3_PROG_NUM_TIERS] = {0, 0, 0};
-    int32_t tmp_pos = 0;
     for (int t = 0; t < V3_PROG_NUM_TIERS; ++t) {
         int32_t c0 = (t == 0) ? 0 : tier_ends[t - 1];
         int32_t c1 = tier_ends[t];
@@ -1170,7 +1190,15 @@ static int32_t rans_decode_blocks_v3_inner(
     if (ptr + 4 > end) return -1;
     uint32_t state = rans_dec_init(&ptr);
     if (state < RANS_L) return -1;
-    const uint8_t *const safe_end = ((size_t)(end - ptr) > 64u) ? (end - 64) : ptr;
+
+    /* Worst-case single 8x8 block consumes <= 3094 bytes (< V3_TAIL_MARGIN).
+     * When fewer than V3_TAIL_MARGIN bytes remain, copy them into a 6400-byte
+     * zero-padded stack buffer so all decoding stays on the unchecked fast path
+     * and checks `in_tail && ptr > end` after each DC/skip/AC block.
+     */
+#define V3_TAIL_MARGIN 3200u
+    uint8_t tail_buf[6400];
+    int in_tail = 0;
 
     const int32_t n_blocks = bh * bw;
     uint8_t cbf_stack[256];
@@ -1210,6 +1238,19 @@ static int32_t rans_decode_blocks_v3_inner(
     return -1; \
 } while (0)
 
+#define V3_ENSURE_FAST() do { \
+    if (V3_UNLIKELY(!in_tail && (size_t)(end - ptr) < V3_TAIL_MARGIN)) { \
+        size_t v3_rem_bytes_ = (size_t)(end - ptr); \
+        if (v3_rem_bytes_ > 0u) { \
+            memcpy(tail_buf, ptr, v3_rem_bytes_); \
+        } \
+        memset(tail_buf + v3_rem_bytes_, 0, sizeof(tail_buf) - v3_rem_bytes_); \
+        ptr = tail_buf; \
+        end = tail_buf + v3_rem_bytes_; \
+        in_tail = 1; \
+    } \
+} while (0)
+
     for (int32_t k = 0; k < channels; ++k) {
         int16_t *ch_base = out_blocks + (size_t)k * (size_t)n_blocks * 64u;
         if (!(active_mask & (1u << k))) {
@@ -1231,10 +1272,9 @@ static int32_t rans_decode_blocks_v3_inner(
         int dc_written = 0;
 
         if (dc_dpcm) {
-            uint32_t has_dc = (ptr < safe_end)
-                ? v3_dec_bin_fast(&state, &ctx.has_dc, &ptr)
-                : v3_dec_bin(&state, &ctx.has_dc, &ptr, end, &err);
-            if (err) V3_DEC_CLEANUP_ERR();
+            V3_ENSURE_FAST();
+            uint32_t has_dc = v3_dec_bin_fast(&state, &ctx.has_dc, &ptr);
+            if (in_tail && ptr > end) V3_DEC_CLEANUP_ERR();
             if (has_dc) {
                 dc_written = 1;
                 for (int32_t by = 0; by < bh; ++by) {
@@ -1243,26 +1283,16 @@ static int32_t rans_decode_blocks_v3_inner(
                         int act = 0;
                         int32_t pred = v3_dc_predict(ch_base, by, bx, bw, &act);
                         int32_t res = 0;
-                        if (ptr < safe_end) {
-                            if (v3_dec_bin_fast(&state, &ctx.dc_sig[act], &ptr)) {
-                                int gt1_ctx = (act > 0) ? 1 : 0;
-                                res = v3_dec_mag_sign_fast(
-                                    &state, &ctx,
-                                    &ctx.dc_gt1[gt1_ctx], &ctx.dc_gt2, &ctx.dc_gt3, &ctx.dc_gt4,
-                                    &ptr, &err
-                                );
-                            }
-                        } else {
-                            if (v3_dec_bin(&state, &ctx.dc_sig[act], &ptr, end, &err)) {
-                                int gt1_ctx = (act > 0) ? 1 : 0;
-                                res = v3_dec_mag_sign(
-                                    &state, &ctx,
-                                    &ctx.dc_gt1[gt1_ctx], &ctx.dc_gt2, &ctx.dc_gt3, &ctx.dc_gt4,
-                                    &ptr, end, &err
-                                );
-                            }
+                        V3_ENSURE_FAST();
+                        if (v3_dec_bin_fast(&state, &ctx.dc_sig[act], &ptr)) {
+                            int gt1_ctx = (act > 0) ? 1 : 0;
+                            res = v3_dec_mag_sign_fast(
+                                &state, &ctx,
+                                &ctx.dc_gt1[gt1_ctx], &ctx.dc_gt2, &ctx.dc_gt3, &ctx.dc_gt4,
+                                &ptr, &err
+                            );
                         }
-                        if (err) V3_DEC_CLEANUP_ERR();
+                        if (err || (in_tail && ptr > end)) V3_DEC_CLEANUP_ERR();
                         int16_t dc_val = (int16_t)(pred + res);
                         ch_base[(size_t)idx * 64u] = dc_val;
                         if (out_alphas && dc_val != 0) {
@@ -1273,12 +1303,9 @@ static int32_t rans_decode_blocks_v3_inner(
                 }
             }
 
-            uint32_t has_ac = has_dc
-                ? ((ptr < safe_end)
-                    ? v3_dec_bin_fast(&state, &ctx.has_ac, &ptr)
-                    : v3_dec_bin(&state, &ctx.has_ac, &ptr, end, &err))
-                : 1u;
-            if (err) V3_DEC_CLEANUP_ERR();
+            V3_ENSURE_FAST();
+            uint32_t has_ac = has_dc ? v3_dec_bin_fast(&state, &ctx.has_ac, &ptr) : 1u;
+            if (in_tail && ptr > end) V3_DEC_CLEANUP_ERR();
             if (!has_ac) {
                 if (out_alphas) {
                     nmr_finalize_channel_alphas(b_nzcnt, b_nz_abs, out_alphas + (size_t)k * (size_t)N_BANDS);
@@ -1290,20 +1317,18 @@ static int32_t rans_decode_blocks_v3_inner(
 
         if (channel_skip && k >= k_skip && !upper_skip_decoded) {
             upper_skip_decoded = 1;
-            has_upper_skip = (int)((ptr < safe_end)
-                ? v3_dec_bin_fast(&state, &ctx.has_upper_skip, &ptr)
-                : v3_dec_bin(&state, &ctx.has_upper_skip, &ptr, end, &err));
-            if (err) V3_DEC_CLEANUP_ERR();
+            V3_ENSURE_FAST();
+            has_upper_skip = (int)v3_dec_bin_fast(&state, &ctx.has_upper_skip, &ptr);
+            if (in_tail && ptr > end) V3_DEC_CLEANUP_ERR();
             if (has_upper_skip) {
                 for (int32_t by = 0; by < bh; ++by) {
                     for (int32_t bx = 0; bx < bw; ++bx) {
                         int32_t b = by * bw + bx;
                         int l_act = (bx > 0) ? (int)upper_active[b - 1] : 0;
                         int t_act = (by > 0) ? (int)upper_active[b - bw] : 0;
-                        upper_active[b] = (uint8_t)((ptr < safe_end)
-                            ? v3_dec_bin_fast(&state, &ctx.upper_skip[l_act + t_act], &ptr)
-                            : v3_dec_bin(&state, &ctx.upper_skip[l_act + t_act], &ptr, end, &err));
-                        if (err) V3_DEC_CLEANUP_ERR();
+                        V3_ENSURE_FAST();
+                        upper_active[b] = (uint8_t)v3_dec_bin_fast(&state, &ctx.upper_skip[l_act + t_act], &ptr);
+                        if (in_tail && ptr > end) V3_DEC_CLEANUP_ERR();
                     }
                 }
             }
@@ -1326,84 +1351,44 @@ static int32_t rans_decode_blocks_v3_inner(
                 v3_prob_t *cbf_prob = channel_skip
                     ? &ctx.cbf_xch[dc_nz * 6 + (int)prev_ac[b] * 3 + left_cbf + top_cbf]
                     : &ctx.cbf[dc_nz * 3 + left_cbf + top_cbf];
-                int last_nz;
-                if (ptr < safe_end) {
-                    if (!v3_dec_bin_fast(&state, cbf_prob, &ptr)) {
-                        cbf_row[bx] = 0u;
-                        if (channel_skip) prev_ac[b] = 0u;
-                        continue;
-                    }
-                    cbf_row[bx] = 1u;
-                    if (channel_skip) prev_ac[b] = 1u;
-                    last_nz = z_start + v3_dec_eob_fast(&state, &ctx, &ptr, max_eob, &err);
-                } else {
-                    if (!v3_dec_bin(&state, cbf_prob, &ptr, end, &err)) {
-                        cbf_row[bx] = 0u;
-                        if (channel_skip) prev_ac[b] = 0u;
-                        if (err) V3_DEC_CLEANUP_ERR();
-                        continue;
-                    }
-                    cbf_row[bx] = 1u;
-                    if (channel_skip) prev_ac[b] = 1u;
-                    last_nz = z_start + v3_dec_eob(&state, &ctx, &ptr, end, max_eob, &err);
+                V3_ENSURE_FAST();
+                if (!v3_dec_bin_fast(&state, cbf_prob, &ptr)) {
+                    cbf_row[bx] = 0u;
+                    if (channel_skip) prev_ac[b] = 0u;
+                    if (in_tail && ptr > end) V3_DEC_CLEANUP_ERR();
+                    continue;
                 }
-                if (err) V3_DEC_CLEANUP_ERR();
-                if ((size_t)(end - ptr) >= (size_t)(last_nz - z_start + 1) * 48u) {
-                    for (int z = z_start; z < last_nz; ++z) {
-                        int bd = BAND_OF_ZIG[z];
-                        if (v3_dec_bin_fast(&state, &ctx.sig[bd], &ptr)) {
-                            int16_t val = (int16_t)v3_dec_mag_sign_fast(
-                                &state, &ctx,
-                                &ctx.gt1[bd], &ctx.gt2[bd], &ctx.gt3[bd], &ctx.gt4[bd],
-                                &ptr, &err
-                            );
-                            blk[ZIGZAG_UV[z]] = val;
-                            if (out_alphas) {
-                                b_nzcnt[bd] += 1;
-                                b_nz_abs[bd] += (val < 0) ? -(int64_t)val : (int64_t)val;
-                            }
+                cbf_row[bx] = 1u;
+                if (channel_skip) prev_ac[b] = 1u;
+                int last_nz = z_start + v3_dec_eob_fast(&state, &ctx, &ptr, max_eob, &err);
+                if (err || (in_tail && ptr > end)) V3_DEC_CLEANUP_ERR();
+                for (int z = z_start; z < last_nz; ++z) {
+                    int bd = (int)s_v3_band[z];
+                    if (v3_dec_bin_fast(&state, &ctx.sig[bd], &ptr)) {
+                        int16_t val = (int16_t)v3_dec_mag_sign_fast(
+                            &state, &ctx,
+                            &ctx.gt1[bd], &ctx.gt2[bd], &ctx.gt3[bd], &ctx.gt4[bd],
+                            &ptr, &err
+                        );
+                        blk[s_v3_zigzag[z]] = val;
+                        if (out_alphas) {
+                            b_nzcnt[bd] += 1;
+                            b_nz_abs[bd] += (val < 0) ? -(int64_t)val : (int64_t)val;
                         }
                     }
-                    int last_bd = BAND_OF_ZIG[last_nz];
-                    int16_t last_val = (int16_t)v3_dec_mag_sign_fast(
-                        &state, &ctx,
-                        &ctx.gt1[last_bd], &ctx.gt2[last_bd], &ctx.gt3[last_bd], &ctx.gt4[last_bd],
-                        &ptr, &err
-                    );
-                    blk[ZIGZAG_UV[last_nz]] = last_val;
-                    if (out_alphas) {
-                        b_nzcnt[last_bd] += 1;
-                        b_nz_abs[last_bd] += (last_val < 0) ? -(int64_t)last_val : (int64_t)last_val;
-                    }
-                } else {
-                    for (int z = z_start; z < last_nz; ++z) {
-                        int bd = BAND_OF_ZIG[z];
-                        if (v3_dec_bin(&state, &ctx.sig[bd], &ptr, end, &err)) {
-                            int16_t val = (int16_t)v3_dec_mag_sign(
-                                &state, &ctx,
-                                &ctx.gt1[bd], &ctx.gt2[bd], &ctx.gt3[bd], &ctx.gt4[bd],
-                                &ptr, end, &err
-                            );
-                            blk[ZIGZAG_UV[z]] = val;
-                            if (out_alphas) {
-                                b_nzcnt[bd] += 1;
-                                b_nz_abs[bd] += (val < 0) ? -(int64_t)val : (int64_t)val;
-                            }
-                        }
-                    }
-                    int last_bd = BAND_OF_ZIG[last_nz];
-                    int16_t last_val = (int16_t)v3_dec_mag_sign(
-                        &state, &ctx,
-                        &ctx.gt1[last_bd], &ctx.gt2[last_bd], &ctx.gt3[last_bd], &ctx.gt4[last_bd],
-                        &ptr, end, &err
-                    );
-                    blk[ZIGZAG_UV[last_nz]] = last_val;
-                    if (out_alphas) {
-                        b_nzcnt[last_bd] += 1;
-                        b_nz_abs[last_bd] += (last_val < 0) ? -(int64_t)last_val : (int64_t)last_val;
-                    }
                 }
-                if (err) V3_DEC_CLEANUP_ERR();
+                int last_bd = (int)s_v3_band[last_nz];
+                int16_t last_val = (int16_t)v3_dec_mag_sign_fast(
+                    &state, &ctx,
+                    &ctx.gt1[last_bd], &ctx.gt2[last_bd], &ctx.gt3[last_bd], &ctx.gt4[last_bd],
+                    &ptr, &err
+                );
+                blk[s_v3_zigzag[last_nz]] = last_val;
+                if (out_alphas) {
+                    b_nzcnt[last_bd] += 1;
+                    b_nz_abs[last_bd] += (last_val < 0) ? -(int64_t)last_val : (int64_t)last_val;
+                }
+                if (err || (in_tail && ptr > end)) V3_DEC_CLEANUP_ERR();
             }
         }
         if (out_alphas) {
@@ -1412,6 +1397,8 @@ static int32_t rans_decode_blocks_v3_inner(
         v3_publish_ready_ch(ready_ch, ch_offset + k + 1);
     }
 
+#undef V3_ENSURE_FAST
+#undef V3_TAIL_MARGIN
 #undef V3_DEC_CLEANUP_ERR
 
     if (cbf_row != cbf_stack) free(cbf_row);
@@ -1443,6 +1430,64 @@ static void v3_zero_channel_range(
         }
     }
 }
+
+#if !defined(__wasm__)
+typedef struct {
+    const uint8_t *in_buf;
+    int32_t bh;
+    int32_t bw;
+    int32_t n_blocks;
+    int32_t decode_max_tier;
+    int32_t ch_offset;
+    int32_t tier_ends[V3_PROG_NUM_TIERS];
+    uint64_t tier_lens[V3_PROG_NUM_TIERS];
+    uint64_t tier_offs[V3_PROG_NUM_TIERS];
+    int16_t *out_blocks;
+    float *out_alphas;
+    int32_t tier_rc[V3_PROG_NUM_TIERS];
+} v3_prog_dec_ctx_t;
+
+static void v3_prog_dec_worker(int tid, int n_threads, void *arg) {
+    v3_prog_dec_ctx_t *c = (v3_prog_dec_ctx_t *)arg;
+    for (int t = tid; t <= c->decode_max_tier; t += n_threads) {
+        const int32_t c0 = (t == 0) ? 0 : c->tier_ends[t - 1];
+        const int32_t c1 = c->tier_ends[t];
+        const int32_t ct = c1 - c0;
+        const uint64_t t_len = c->tier_lens[t];
+        if (ct == 0) {
+            c->tier_rc[t] = 0;
+            continue;
+        }
+        const uint8_t *t_ptr = c->in_buf + (size_t)c->tier_offs[t];
+        if (t_ptr[0] == 0u) {
+            if (t_len != 1u) {
+                c->tier_rc[t] = -1;
+                continue;
+            }
+            v3_zero_channel_range(c->out_blocks, c->out_alphas, c0, c1, c->n_blocks);
+            c->tier_rc[t] = 0;
+        } else if (t_ptr[0] == V3_TAG) {
+            if (t_len > (uint64_t)INT32_MAX) {
+                c->tier_rc[t] = -1;
+                continue;
+            }
+            c->tier_rc[t] = rans_decode_blocks_v3_inner(
+                t_ptr,
+                (int32_t)t_len,
+                ct,
+                c->bh,
+                c->bw,
+                c->out_blocks + (size_t)c0 * (size_t)c->n_blocks * 64u,
+                c->out_alphas ? (c->out_alphas + (size_t)c0 * (size_t)N_BANDS) : NULL,
+                c->ch_offset + c0,
+                NULL
+            );
+        } else {
+            c->tier_rc[t] = -1;
+        }
+    }
+}
+#endif
 
 static int32_t rans_decode_blocks_v3_progressive(
     const uint8_t *in_buf,
@@ -1509,40 +1554,70 @@ static int32_t rans_decode_blocks_v3_progressive(
 
     const int32_t decode_max_tier = (max_tier < present_max_tier) ? max_tier : present_max_tier;
     const int32_t n_blocks = bh * bw;
-    uint64_t off = (uint64_t)hdr_len;
 
-    for (int t = 0; t <= decode_max_tier; ++t) {
-        const int32_t c0 = (t == 0) ? 0 : tier_ends[t - 1];
-        const int32_t c1 = tier_ends[t];
-        const int32_t ct = c1 - c0;
-        const uint64_t t_len = tier_lens[t];
-        if (ct == 0) {
+#if !defined(__wasm__)
+    int n_eff = nmr_effective_thread_count();
+    if (!ready_ch && decode_max_tier >= 1 && n_eff >= 2) {
+        v3_prog_dec_ctx_t dctx;
+        dctx.in_buf = in_buf;
+        dctx.bh = bh;
+        dctx.bw = bw;
+        dctx.n_blocks = n_blocks;
+        dctx.decode_max_tier = decode_max_tier;
+        dctx.ch_offset = ch_offset;
+        dctx.out_blocks = out_blocks;
+        dctx.out_alphas = out_alphas;
+        dctx.tier_offs[0] = (uint64_t)hdr_len;
+        dctx.tier_offs[1] = end_0;
+        dctx.tier_offs[2] = end_1;
+        for (int t = 0; t < V3_PROG_NUM_TIERS; ++t) {
+            dctx.tier_ends[t] = tier_ends[t];
+            dctx.tier_lens[t] = tier_lens[t];
+            dctx.tier_rc[t] = 0;
+        }
+        int n_tiers_dec = (int)(decode_max_tier + 1);
+        int req_threads = (n_eff < n_tiers_dec) ? n_eff : n_tiers_dec;
+        nmr_pool_dispatch(v3_prog_dec_worker, &dctx, req_threads);
+        for (int t = 0; t <= decode_max_tier; ++t) {
+            if (dctx.tier_rc[t] != 0) return -1;
+        }
+    } else
+#endif
+    {
+        uint64_t off = (uint64_t)hdr_len;
+        for (int t = 0; t <= decode_max_tier; ++t) {
+            const int32_t c0 = (t == 0) ? 0 : tier_ends[t - 1];
+            const int32_t c1 = tier_ends[t];
+            const int32_t ct = c1 - c0;
+            const uint64_t t_len = tier_lens[t];
+            if (ct == 0) {
+                off += t_len;
+                continue;
+            }
+            const uint8_t *t_ptr = in_buf + (size_t)off;
+            if (t_ptr[0] == 0u) {
+                if (t_len != 1u) return -1;
+                v3_zero_channel_range(out_blocks, out_alphas, c0, c1, n_blocks);
+                v3_publish_ready_ch(ready_ch, ch_offset + c1);
+            } else if (t_ptr[0] == V3_TAG) {
+                if (t_len > (uint64_t)INT32_MAX) return -1;
+                int32_t rc = rans_decode_blocks_v3_inner(
+                    t_ptr,
+                    (int32_t)t_len,
+                    ct,
+                    bh,
+                    bw,
+                    out_blocks + (size_t)c0 * (size_t)n_blocks * 64u,
+                    out_alphas ? (out_alphas + (size_t)c0 * (size_t)N_BANDS) : NULL,
+                    ch_offset + c0,
+                    ready_ch
+                );
+                if (rc != 0) return -1;
+            } else {
+                return -1;
+            }
             off += t_len;
-            continue;
         }
-        const uint8_t *t_ptr = in_buf + (size_t)off;
-        if (t_ptr[0] == 0u) {
-            if (t_len != 1u) return -1;
-            v3_zero_channel_range(out_blocks, out_alphas, c0, c1, n_blocks);
-            v3_publish_ready_ch(ready_ch, ch_offset + c1);
-        } else if (t_ptr[0] == V3_TAG) {
-            if (t_len > (uint64_t)INT32_MAX) return -1;
-            int32_t rc = rans_decode_blocks_v3_inner(
-                t_ptr,
-                (int32_t)t_len,
-                ct,
-                bh,
-                bw,
-                out_blocks + (size_t)c0 * (size_t)n_blocks * 64u,
-                out_alphas ? (out_alphas + (size_t)c0 * (size_t)N_BANDS) : NULL,
-                ch_offset + c0,
-                ready_ch
-            );
-            if (rc != 0) return -1;
-        } else {
-            return -1;
-        }
-        off += t_len;
     }
 
     const int32_t decoded_ch = tier_ends[decode_max_tier];
