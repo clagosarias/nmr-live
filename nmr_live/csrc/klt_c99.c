@@ -24,7 +24,7 @@ static inline double klt_hsum_avx2_pd(__m256d v) {
 #endif
 
 #define KLT_SPATIAL_TILE 64
-#define KLT_UNPROJECT_WORK_PER_THREAD 49152
+#define KLT_UNPROJECT_WORK_PER_THREAD 262144
 #if !defined(NMR_DECODER_ONLY)
 #define KLT_COV_TILE 128
 #define KLT_COV_MIN_TILES_PER_THREAD 32
@@ -428,26 +428,28 @@ NMR_API int32_t nmr_klt_unproject_f32(
     const int64_t n_tiles = (n_spatial + KLT_SPATIAL_TILE - 1) / KLT_SPATIAL_TILE;
     const int64_t total_work = (int64_t)channels * n_spatial;
     const int64_t work_threads = total_work / KLT_UNPROJECT_WORK_PER_THREAD;
-    int req_threads = nmr_effective_thread_count();
-    if (work_threads < (int64_t)req_threads) {
-        req_threads = (int)work_threads;
-    }
-    if (n_tiles < (int64_t)req_threads) {
-        req_threads = (int)n_tiles;
-    }
-    if (req_threads >= 2) {
-        klt_unproject_ctx_t ctx = {
-            .mat = mat,
-            .z = z,
-            .means = means,
-            .channels = channels,
-            .n_spatial = n_spatial,
-            .ch_stride = ch_stride,
-            .n_tiles = n_tiles,
-            .out = out,
-        };
-        nmr_pool_dispatch(klt_unproject_worker, &ctx, req_threads);
-        return 0;
+    if (work_threads >= 2 && n_tiles >= 2) {
+        int req_threads = nmr_effective_thread_count();
+        if (work_threads < (int64_t)req_threads) {
+            req_threads = (int)work_threads;
+        }
+        if (n_tiles < (int64_t)req_threads) {
+            req_threads = (int)n_tiles;
+        }
+        if (req_threads >= 2) {
+            klt_unproject_ctx_t ctx = {
+                .mat = mat,
+                .z = z,
+                .means = means,
+                .channels = channels,
+                .n_spatial = n_spatial,
+                .ch_stride = ch_stride,
+                .n_tiles = n_tiles,
+                .out = out,
+            };
+            nmr_pool_dispatch(klt_unproject_worker, &ctx, req_threads);
+            return 0;
+        }
     }
 
     for (int64_t i0 = 0; i0 < n_spatial; i0 += KLT_SPATIAL_TILE) {
