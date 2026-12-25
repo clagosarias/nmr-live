@@ -638,7 +638,6 @@ typedef struct {
     int32_t bw;
     int32_t max_tier;
     int32_t is_i_chunk;
-    int32_t idct_buf_is_mc_ref;
     int32_t n_sub;
     double step_t;
     size_t n_sp;
@@ -653,6 +652,7 @@ typedef struct {
     int32_t post_err;
     char pad2[64];
     int32_t mc_rc;
+    int32_t mc_done;
 } nmr_pipeline_ctx_t;
 
 static inline int32_t nmr_pipeline_claim_ch(int32_t *claim_ch, int32_t limit) {
@@ -670,18 +670,12 @@ static inline int32_t nmr_pipeline_process_ch(const nmr_pipeline_ctx_t *c, int32
     nmr_decoder_t *dec = c->dec;
     const size_t blk_off = (size_t)k * c->ch_blk_elems;
     const size_t plane_off = (size_t)k * c->n_sp;
-    if (nmr_dequantize_v2_blocks(
-            dec->q_blocks + blk_off, 1, c->bh, c->bw, c->step_t,
-            dec->alphas + (size_t)k * N_BANDS, c->is_i_chunk,
-            dec->rec_blocks + blk_off) != 0) {
-        return -1;
-    }
-    if (nmr_idct8_2d_cpu(
-            dec->rec_blocks + blk_off, 1, c->bh, c->bw, c->lat_h, c->lat_w,
-            dec->idct_buf + plane_off) != 0) {
-        return -1;
-    }
-    return 0;
+    float *out_plane = c->is_i_chunk ? (dec->idct_buf + plane_off) : (dec->pred_buf + plane_off);
+    return nmr_dequant_idct8_add_plane_cpu(
+        dec->q_blocks + blk_off, c->bh, c->bw, c->lat_h, c->lat_w,
+        c->step_t, dec->alphas + (size_t)k * N_BANDS,
+        c->is_i_chunk, c->is_i_chunk ? 0 : 1, out_plane
+    );
 }
 
 static void nmr_pipeline_worker(int tid, int n_threads, void *arg) {
@@ -710,7 +704,7 @@ static void nmr_pipeline_worker(int tid, int n_threads, void *arg) {
             c->rans_coeff, c->rans_len, c->ch, c->bh, c->bw, c->max_tier,
             dec->q_blocks, dec->alphas, &c->decoded_ch, 0, &c->ready_ch);
         __atomic_store_n(&c->rans_done, 1, __ATOMIC_RELEASE);
-        if (c->rans_rc == 0 && !c->idct_buf_is_mc_ref) {
+        if (c->rans_rc == 0 && (c->is_i_chunk || (__atomic_load_n(&c->mc_done, __ATOMIC_ACQUIRE) && c->mc_rc == 0))) {
             const int32_t limit = c->decoded_ch;
             for (;;) {
                 int32_t k = nmr_pipeline_claim_ch(&c->claim_ch, limit);
@@ -731,6 +725,7 @@ static void nmr_pipeline_worker(int tid, int n_threads, void *arg) {
                 (c->n_sub > 0) ? dec->sub_deltas : NULL, c->n_sub,
                 dec->subpel_scale, dec->obmc,
                 dec->pred_buf, &dec->mc_scratch);
+            __atomic_store_n(&c->mc_done, 1, __ATOMIC_RELEASE);
             if (c->mc_rc != 0) {
                 return;
             }
@@ -805,33 +800,13 @@ static void nmr_post_rans_worker(int tid, int n_threads, void *arg) {
     for (int32_t k = c_start; k < c_end; ++k) {
         const size_t blk_off = (size_t)k * ch_blk_elems;
         const size_t plane_off = (size_t)k * n_sp;
-        if (nmr_dequantize_v2_blocks(
-                dec->q_blocks + blk_off, 1, c->bh, c->bw, c->step_t,
-                dec->alphas + (size_t)k * N_BANDS, c->is_i_chunk,
-                dec->rec_blocks + blk_off) != 0) {
+        float *out_plane = c->is_i_chunk ? (dec->idct_buf + plane_off) : (dec->pred_buf + plane_off);
+        if (nmr_dequant_idct8_add_plane_cpu(
+                dec->q_blocks + blk_off, c->bh, c->bw, c->lat_h, c->lat_w,
+                c->step_t, dec->alphas + (size_t)k * N_BANDS,
+                c->is_i_chunk, c->is_i_chunk ? 0 : 1, out_plane) != 0) {
             nmr_post_rans_record_err(&c->err);
             return;
-        }
-        if (c->is_i_chunk) {
-            if (nmr_idct8_2d_cpu(
-                    dec->rec_blocks + blk_off, 1, c->bh, c->bw, c->lat_h, c->lat_w,
-                    dec->z_hat_prev + plane_off) != 0) {
-                nmr_post_rans_record_err(&c->err);
-                return;
-            }
-        } else {
-            if (nmr_idct8_2d_cpu(
-                    dec->rec_blocks + blk_off, 1, c->bh, c->bw, c->lat_h, c->lat_w,
-                    dec->idct_buf + plane_off) != 0) {
-                nmr_post_rans_record_err(&c->err);
-                return;
-            }
-            const float *pred = dec->pred_buf + plane_off;
-            const float *resid = dec->idct_buf + plane_off;
-            float *dst = dec->z_hat_prev + plane_off;
-            for (size_t i = 0; i < n_sp; ++i) {
-                dst[i] = pred[i] + resid[i];
-            }
         }
     }
 }
@@ -1066,7 +1041,6 @@ NMR_API int32_t nmr_decoder_decode_chunk_tier(
             .bw = bw,
             .max_tier = max_tier,
             .is_i_chunk = is_i_chunk,
-            .idct_buf_is_mc_ref = (mc_ref == dec->idct_buf) ? 1 : 0,
             .n_sub = decoded_n_sub,
             .step_t = step_t,
             .n_sp = n_sp,
@@ -1078,6 +1052,7 @@ NMR_API int32_t nmr_decoder_decode_chunk_tier(
             .claim_ch = 0,
             .post_err = 0,
             .mc_rc = 0,
+            .mc_done = 0,
         };
         nmr_pool_dispatch(nmr_pipeline_worker, &pipe_ctx, 2);
         if (pipe_ctx.mc_rc != 0 || pipe_ctx.rans_rc != 0 || pipe_ctx.post_err != 0) {
@@ -1087,19 +1062,6 @@ NMR_API int32_t nmr_decoder_decode_chunk_tier(
         for (int32_t k = pipe_ctx.claim_ch; k < decoded_ch; ++k) {
             if (nmr_pipeline_process_ch(&pipe_ctx, k) != 0) {
                 return -1;
-            }
-        }
-        const size_t pipe_dec_elems = (size_t)decoded_ch * n_sp;
-        if (pipe_dec_elems > 0u) {
-            if (is_i_chunk) {
-                memcpy(dec->z_hat_prev, dec->idct_buf, pipe_dec_elems * sizeof(float));
-            } else {
-                const float *pred = dec->pred_buf;
-                const float *resid = dec->idct_buf;
-                float *dst = dec->z_hat_prev;
-                for (size_t i = 0; i < pipe_dec_elems; ++i) {
-                    dst[i] = pred[i] + resid[i];
-                }
             }
         }
         pipelined = 1;
@@ -1191,12 +1153,17 @@ NMR_API int32_t nmr_decoder_decode_chunk_tier(
 
     const size_t dec_elems = (size_t)decoded_ch * n_sp;
     const size_t rem_elems = dec->n_elems - dec_elems;
-    if (rem_elems > 0u) {
-        if (is_i_chunk) {
-            memset(dec->z_hat_prev + dec_elems, 0, rem_elems * sizeof(float));
-        } else {
-            memcpy(dec->z_hat_prev + dec_elems, dec->pred_buf + dec_elems, rem_elems * sizeof(float));
+    if (is_i_chunk) {
+        if (rem_elems > 0u) {
+            memset(dec->idct_buf + dec_elems, 0, rem_elems * sizeof(float));
         }
+        float *tmp_ptr = dec->z_hat_prev;
+        dec->z_hat_prev = dec->idct_buf;
+        dec->idct_buf = tmp_ptr;
+    } else {
+        float *tmp_ptr = dec->z_hat_prev;
+        dec->z_hat_prev = dec->pred_buf;
+        dec->pred_buf = tmp_ptr;
     }
 
     if (commit_klt) {

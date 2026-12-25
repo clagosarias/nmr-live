@@ -524,6 +524,18 @@ extern NMR_API int32_t nmr_idct8_2d_cpu(
     int32_t w,
     float *out_chw
 );
+extern NMR_API int32_t nmr_dequant_idct8_add_plane_cpu(
+    const int16_t *q_blocks,
+    int32_t bh,
+    int32_t bw,
+    int32_t h,
+    int32_t w,
+    double step,
+    const float *alphas,
+    int32_t is_i_chunk,
+    int32_t add_to_out,
+    float *out_plane
+);
 extern NMR_API int32_t nmr_klt_unproject_f32(
     const float *mat,
     const float *z,
