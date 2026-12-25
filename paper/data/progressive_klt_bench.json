@@ -5,114 +5,114 @@
   "max_klt_drift_tier1": 0.0,
   "progressive_overhead_pct": {
     "Q3": 0.36,
-    "Q5": 0.17
+    "Q5": 0.16
   },
   "summary_independent": {
     "Q1": {
-      "kbps": 123.67,
-      "psnr_db": 33.163,
-      "ssim": 0.8784,
-      "edge_retention": 0.814,
-      "temporal_diff_psnr_db": 33.845,
-      "pack_ms": 43.78,
-      "unpack_ms": 3.79
+      "kbps": 124.54,
+      "psnr_db": 33.258,
+      "ssim": 0.881,
+      "edge_retention": 0.8186,
+      "temporal_diff_psnr_db": 33.865,
+      "pack_ms": 36.23,
+      "unpack_ms": 3.95
     },
     "Q2": {
-      "kbps": 240.2,
-      "psnr_db": 36.06,
-      "ssim": 0.9366,
-      "edge_retention": 0.9049,
-      "temporal_diff_psnr_db": 35.98,
-      "pack_ms": 50.58,
-      "unpack_ms": 6.02
+      "kbps": 241.45,
+      "psnr_db": 36.192,
+      "ssim": 0.9385,
+      "edge_retention": 0.9089,
+      "temporal_diff_psnr_db": 36.028,
+      "pack_ms": 41.53,
+      "unpack_ms": 5.55
     },
     "Q3": {
-      "kbps": 405.7,
-      "psnr_db": 39.542,
-      "ssim": 0.9709,
-      "edge_retention": 0.9577,
-      "temporal_diff_psnr_db": 38.721,
-      "pack_ms": 57.87,
-      "unpack_ms": 9.14
+      "kbps": 406.88,
+      "psnr_db": 39.697,
+      "ssim": 0.9719,
+      "edge_retention": 0.9599,
+      "temporal_diff_psnr_db": 38.79,
+      "pack_ms": 48.8,
+      "unpack_ms": 8.32
     },
     "Q4": {
-      "kbps": 606.57,
-      "psnr_db": 43.366,
-      "ssim": 0.9877,
-      "edge_retention": 0.9813,
-      "temporal_diff_psnr_db": 41.97,
-      "pack_ms": 67.06,
-      "unpack_ms": 12.62
+      "kbps": 605.95,
+      "psnr_db": 43.533,
+      "ssim": 0.9882,
+      "edge_retention": 0.9825,
+      "temporal_diff_psnr_db": 42.067,
+      "pack_ms": 56.46,
+      "unpack_ms": 10.77
     },
     "Q5": {
-      "kbps": 884.79,
-      "psnr_db": 48.575,
-      "ssim": 0.9962,
-      "edge_retention": 0.9938,
-      "temporal_diff_psnr_db": 47.224,
-      "pack_ms": 76.95,
-      "unpack_ms": 17.12
+      "kbps": 879.82,
+      "psnr_db": 48.736,
+      "ssim": 0.9964,
+      "edge_retention": 0.9944,
+      "temporal_diff_psnr_db": 47.333,
+      "pack_ms": 66.29,
+      "unpack_ms": 14.94
     }
   },
   "summary_progressive": {
     "Q3_T0": {
-      "kbps": 207.38,
-      "psnr_db": 31.217,
-      "ssim": 0.8214,
-      "edge_retention": 0.8382,
-      "temporal_diff_psnr_db": 32.636,
-      "pack_ms": 57.69,
-      "unpack_ms": 4.95,
-      "pct_of_full": 50.9
+      "kbps": 207.71,
+      "psnr_db": 31.227,
+      "ssim": 0.8219,
+      "edge_retention": 0.8396,
+      "temporal_diff_psnr_db": 32.646,
+      "pack_ms": 44.84,
+      "unpack_ms": 4.34,
+      "pct_of_full": 50.8
     },
     "Q3_T1": {
-      "kbps": 326.74,
-      "psnr_db": 35.869,
-      "ssim": 0.9291,
-      "edge_retention": 0.9259,
-      "temporal_diff_psnr_db": 35.904,
-      "pack_ms": 57.69,
-      "unpack_ms": 7.15,
+      "kbps": 327.54,
+      "psnr_db": 35.919,
+      "ssim": 0.9299,
+      "edge_retention": 0.9278,
+      "temporal_diff_psnr_db": 35.933,
+      "pack_ms": 44.84,
+      "unpack_ms": 6.42,
       "pct_of_full": 80.2
     },
     "Q3_T2": {
-      "kbps": 407.12,
-      "psnr_db": 39.542,
-      "ssim": 0.9709,
-      "edge_retention": 0.9577,
-      "temporal_diff_psnr_db": 38.721,
-      "pack_ms": 57.69,
-      "unpack_ms": 8.84,
+      "kbps": 408.3,
+      "psnr_db": 39.697,
+      "ssim": 0.9719,
+      "edge_retention": 0.9599,
+      "temporal_diff_psnr_db": 38.79,
+      "pack_ms": 44.84,
+      "unpack_ms": 7.8,
       "pct_of_full": 100.0
     },
     "Q5_T0": {
-      "kbps": 400.4,
-      "psnr_db": 31.445,
-      "ssim": 0.8311,
-      "edge_retention": 0.8571,
-      "temporal_diff_psnr_db": 33.059,
-      "pack_ms": 77.08,
-      "unpack_ms": 7.89,
+      "kbps": 397.44,
+      "psnr_db": 31.446,
+      "ssim": 0.8312,
+      "edge_retention": 0.8574,
+      "temporal_diff_psnr_db": 33.061,
+      "pack_ms": 56.31,
+      "unpack_ms": 7.19,
       "pct_of_full": 45.1
     },
     "Q5_T1": {
-      "kbps": 669.4,
-      "psnr_db": 37.22,
-      "ssim": 0.9468,
-      "edge_retention": 0.9542,
-      "temporal_diff_psnr_db": 37.665,
-      "pack_ms": 77.08,
-      "unpack_ms": 12.49,
+      "kbps": 665.0,
+      "psnr_db": 37.228,
+      "ssim": 0.9469,
+      "edge_retention": 0.9548,
+      "temporal_diff_psnr_db": 37.674,
+      "pack_ms": 56.31,
+      "unpack_ms": 11.42,
       "pct_of_full": 75.5
     },
     "Q5_T2": {
-      "kbps": 886.25,
-      "psnr_db": 48.575,
-      "ssim": 0.9962,
-      "edge_retention": 0.9938,
-      "temporal_diff_psnr_db": 47.224,
-      "pack_ms": 77.08,
-      "unpack_ms": 16.4,
+      "kbps": 881.23,
+      "psnr_db": 48.736,
+      "ssim": 0.9964,
+      "edge_retention": 0.9944,
+      "temporal_diff_psnr_db": 47.333,
+      "pack_ms": 56.31,
+      "unpack_ms": 14.84,
       "pct_of_full": 100.0
     }
   },
@@ -123,122 +123,122 @@
       "resolution": "832x480",
       "independent": {
         "Q1": {
-          "bytes": 43383,
-          "kbps": 80.09,
-          "psnr_db": 33.228,
-          "ssim": 0.8666,
-          "edge_retention": 0.7797,
-          "temporal_diff_psnr_db": 34.435,
-          "pack_ms": 39.82,
-          "unpack_ms": 3.28
+          "bytes": 43855,
+          "kbps": 80.96,
+          "psnr_db": 33.283,
+          "ssim": 0.8687,
+          "edge_retention": 0.7829,
+          "temporal_diff_psnr_db": 34.468,
+          "pack_ms": 33.65,
+          "unpack_ms": 3.44
         },
         "Q2": {
-          "bytes": 99550,
-          "kbps": 183.78,
-          "psnr_db": 36.074,
-          "ssim": 0.9295,
-          "edge_retention": 0.8911,
-          "temporal_diff_psnr_db": 36.356,
-          "pack_ms": 45.22,
-          "unpack_ms": 5.02
+          "bytes": 100795,
+          "kbps": 186.08,
+          "psnr_db": 36.165,
+          "ssim": 0.9315,
+          "edge_retention": 0.8945,
+          "temporal_diff_psnr_db": 36.412,
+          "pack_ms": 38.02,
+          "unpack_ms": 4.93
         },
         "Q3": {
-          "bytes": 185172,
-          "kbps": 341.86,
-          "psnr_db": 39.548,
-          "ssim": 0.9673,
-          "edge_retention": 0.9533,
-          "temporal_diff_psnr_db": 39.006,
-          "pack_ms": 52.7,
-          "unpack_ms": 7.94
+          "bytes": 186982,
+          "kbps": 345.2,
+          "psnr_db": 39.683,
+          "ssim": 0.9687,
+          "edge_retention": 0.9553,
+          "temporal_diff_psnr_db": 39.096,
+          "pack_ms": 44.65,
+          "unpack_ms": 7.61
         },
         "Q4": {
-          "bytes": 291231,
-          "kbps": 537.66,
-          "psnr_db": 43.395,
-          "ssim": 0.9861,
-          "edge_retention": 0.9809,
-          "temporal_diff_psnr_db": 42.167,
-          "pack_ms": 63.89,
-          "unpack_ms": 11.47
+          "bytes": 292622,
+          "kbps": 540.23,
+          "psnr_db": 43.561,
+          "ssim": 0.9869,
+          "edge_retention": 0.9818,
+          "temporal_diff_psnr_db": 42.305,
+          "pack_ms": 52.37,
+          "unpack_ms": 9.75
         },
         "Q5": {
-          "bytes": 438120,
-          "kbps": 808.84,
-          "psnr_db": 48.649,
-          "ssim": 0.9958,
-          "edge_retention": 0.9941,
-          "temporal_diff_psnr_db": 47.55,
-          "pack_ms": 72.38,
-          "unpack_ms": 15.9
+          "bytes": 436798,
+          "kbps": 806.4,
+          "psnr_db": 48.836,
+          "ssim": 0.9961,
+          "edge_retention": 0.9947,
+          "temporal_diff_psnr_db": 47.718,
+          "pack_ms": 61.99,
+          "unpack_ms": 13.65
         }
       },
       "progressive": {
         "Q3_T0": {
-          "bytes": 92843,
-          "kbps": 171.4,
+          "bytes": 93637,
+          "kbps": 172.87,
           "pct_of_full": 49.9,
-          "psnr_db": 32.18,
-          "ssim": 0.8388,
-          "edge_retention": 0.8351,
-          "temporal_diff_psnr_db": 34.622,
-          "pack_ms": 52.47,
-          "unpack_ms": 4.32
+          "psnr_db": 32.192,
+          "ssim": 0.8396,
+          "edge_retention": 0.8367,
+          "temporal_diff_psnr_db": 34.639,
+          "pack_ms": 41.97,
+          "unpack_ms": 3.84
         },
         "Q3_T1": {
-          "bytes": 148154,
-          "kbps": 273.52,
-          "pct_of_full": 79.7,
-          "psnr_db": 36.434,
-          "ssim": 0.9329,
-          "edge_retention": 0.9218,
-          "temporal_diff_psnr_db": 36.728,
-          "pack_ms": 52.47,
-          "unpack_ms": 6.26
+          "bytes": 149737,
+          "kbps": 276.44,
+          "pct_of_full": 79.8,
+          "psnr_db": 36.491,
+          "ssim": 0.9341,
+          "edge_retention": 0.9238,
+          "temporal_diff_psnr_db": 36.771,
+          "pack_ms": 41.97,
+          "unpack_ms": 5.78
         },
         "Q3_T2": {
-          "bytes": 185916,
-          "kbps": 343.23,
+          "bytes": 187736,
+          "kbps": 346.59,
           "pct_of_full": 100.0,
-          "psnr_db": 39.548,
-          "ssim": 0.9673,
-          "edge_retention": 0.9533,
-          "temporal_diff_psnr_db": 39.006,
-          "pack_ms": 52.47,
-          "unpack_ms": 7.68
+          "psnr_db": 39.683,
+          "ssim": 0.9687,
+          "edge_retention": 0.9553,
+          "temporal_diff_psnr_db": 39.096,
+          "pack_ms": 41.97,
+          "unpack_ms": 6.88
         },
         "Q5_T0": {
-          "bytes": 193526,
-          "kbps": 357.28,
-          "pct_of_full": 44.1,
-          "psnr_db": 32.461,
-          "ssim": 0.8499,
-          "edge_retention": 0.8565,
-          "temporal_diff_psnr_db": 35.244,
-          "pack_ms": 72.1,
-          "unpack_ms": 7.39
+          "bytes": 192274,
+          "kbps": 354.97,
+          "pct_of_full": 43.9,
+          "psnr_db": 32.463,
+          "ssim": 0.85,
+          "edge_retention": 0.8569,
+          "temporal_diff_psnr_db": 35.248,
+          "pack_ms": 54.74,
+          "unpack_ms": 6.58
         },
         "Q5_T1": {
-          "bytes": 328477,
-          "kbps": 606.42,
-          "pct_of_full": 74.8,
-          "psnr_db": 38.0,
-          "ssim": 0.953,
-          "edge_retention": 0.9541,
-          "temporal_diff_psnr_db": 38.754,
-          "pack_ms": 72.1,
-          "unpack_ms": 11.65
+          "bytes": 327017,
+          "kbps": 603.72,
+          "pct_of_full": 74.7,
+          "psnr_db": 38.012,
+          "ssim": 0.9532,
+          "edge_retention": 0.9547,
+          "temporal_diff_psnr_db": 38.77,
+          "pack_ms": 54.74,
+          "unpack_ms": 10.49
         },
         "Q5_T2": {
-          "bytes": 438925,
-          "kbps": 810.32,
+          "bytes": 437590,
+          "kbps": 807.86,
           "pct_of_full": 100.0,
-          "psnr_db": 48.649,
-          "ssim": 0.9958,
-          "edge_retention": 0.9941,
-          "temporal_diff_psnr_db": 47.55,
-          "pack_ms": 72.1,
-          "unpack_ms": 15.24
+          "psnr_db": 48.836,
+          "ssim": 0.9961,
+          "edge_retention": 0.9947,
+          "temporal_diff_psnr_db": 47.718,
+          "pack_ms": 54.74,
+          "unpack_ms": 13.62
         }
       }
     },
@@ -248,122 +248,122 @@
       "resolution": "832x480",
       "independent": {
         "Q1": {
-          "bytes": 72351,
-          "kbps": 189.0,
-          "psnr_db": 32.707,
-          "ssim": 0.8805,
-          "edge_retention": 0.8418,
-          "temporal_diff_psnr_db": 32.547,
-          "pack_ms": 34.04,
-          "unpack_ms": 3.57
+          "bytes": 73041,
+          "kbps": 190.8,
+          "psnr_db": 32.841,
+          "ssim": 0.8839,
+          "edge_retention": 0.8481,
+          "temporal_diff_psnr_db": 32.589,
+          "pack_ms": 28.57,
+          "unpack_ms": 3.45
         },
         "Q2": {
-          "bytes": 134859,
-          "kbps": 352.28,
-          "psnr_db": 35.769,
-          "ssim": 0.941,
-          "edge_retention": 0.9226,
-          "temporal_diff_psnr_db": 35.017,
-          "pack_ms": 40.54,
-          "unpack_ms": 6.02
+          "bytes": 135498,
+          "kbps": 353.95,
+          "psnr_db": 35.946,
+          "ssim": 0.9433,
+          "edge_retention": 0.9276,
+          "temporal_diff_psnr_db": 35.073,
+          "pack_ms": 33.89,
+          "unpack_ms": 5.68
         },
         "Q3": {
-          "bytes": 216279,
-          "kbps": 564.97,
-          "psnr_db": 39.383,
-          "ssim": 0.9744,
-          "edge_retention": 0.9667,
-          "temporal_diff_psnr_db": 38.021,
-          "pack_ms": 47.28,
-          "unpack_ms": 8.7
+          "bytes": 217228,
+          "kbps": 567.45,
+          "psnr_db": 39.62,
+          "ssim": 0.9757,
+          "edge_retention": 0.9699,
+          "temporal_diff_psnr_db": 38.11,
+          "pack_ms": 40.12,
+          "unpack_ms": 7.6
         },
         "Q4": {
-          "bytes": 308778,
-          "kbps": 806.6,
-          "psnr_db": 43.304,
-          "ssim": 0.9896,
-          "edge_retention": 0.9852,
-          "temporal_diff_psnr_db": 41.493,
-          "pack_ms": 54.78,
-          "unpack_ms": 11.52
+          "bytes": 308483,
+          "kbps": 805.83,
+          "psnr_db": 43.547,
+          "ssim": 0.9901,
+          "edge_retention": 0.9868,
+          "temporal_diff_psnr_db": 41.607,
+          "pack_ms": 46.68,
+          "unpack_ms": 9.84
         },
         "Q5": {
-          "bytes": 431103,
-          "kbps": 1126.15,
-          "psnr_db": 48.558,
-          "ssim": 0.9969,
-          "edge_retention": 0.995,
-          "temporal_diff_psnr_db": 46.949,
-          "pack_ms": 62.21,
-          "unpack_ms": 14.88
+          "bytes": 428564,
+          "kbps": 1119.51,
+          "psnr_db": 48.785,
+          "ssim": 0.997,
+          "edge_retention": 0.9959,
+          "temporal_diff_psnr_db": 47.072,
+          "pack_ms": 54.5,
+          "unpack_ms": 13.19
         }
       },
       "progressive": {
         "Q3_T0": {
-          "bytes": 110389,
-          "kbps": 288.36,
-          "pct_of_full": 50.9,
-          "psnr_db": 30.606,
-          "ssim": 0.7995,
-          "edge_retention": 0.8519,
-          "temporal_diff_psnr_db": 31.148,
-          "pack_ms": 46.8,
-          "unpack_ms": 4.62
+          "bytes": 110589,
+          "kbps": 288.89,
+          "pct_of_full": 50.8,
+          "psnr_db": 30.618,
+          "ssim": 0.8,
+          "edge_retention": 0.8537,
+          "temporal_diff_psnr_db": 31.158,
+          "pack_ms": 35.22,
+          "unpack_ms": 4.01
         },
         "Q3_T1": {
-          "bytes": 173252,
-          "kbps": 452.58,
-          "pct_of_full": 79.9,
-          "psnr_db": 35.307,
-          "ssim": 0.9163,
-          "edge_retention": 0.9349,
-          "temporal_diff_psnr_db": 35.147,
-          "pack_ms": 46.8,
-          "unpack_ms": 6.66
+          "bytes": 173814,
+          "kbps": 454.04,
+          "pct_of_full": 79.8,
+          "psnr_db": 35.375,
+          "ssim": 0.9172,
+          "edge_retention": 0.9376,
+          "temporal_diff_psnr_db": 35.184,
+          "pack_ms": 35.22,
+          "unpack_ms": 5.94
         },
         "Q3_T2": {
-          "bytes": 216846,
-          "kbps": 566.45,
+          "bytes": 217783,
+          "kbps": 568.9,
           "pct_of_full": 100.0,
-          "psnr_db": 39.383,
-          "ssim": 0.9744,
-          "edge_retention": 0.9667,
-          "temporal_diff_psnr_db": 38.021,
-          "pack_ms": 46.8,
-          "unpack_ms": 8.35
+          "psnr_db": 39.62,
+          "ssim": 0.9757,
+          "edge_retention": 0.9699,
+          "temporal_diff_psnr_db": 38.11,
+          "pack_ms": 35.22,
+          "unpack_ms": 7.38
         },
         "Q5_T0": {
-          "bytes": 195233,
-          "kbps": 510.0,
-          "pct_of_full": 45.2,
-          "psnr_db": 30.804,
-          "ssim": 0.8073,
-          "edge_retention": 0.8666,
-          "temporal_diff_psnr_db": 31.491,
-          "pack_ms": 62.12,
-          "unpack_ms": 6.67
+          "bytes": 193481,
+          "kbps": 505.42,
+          "pct_of_full": 45.1,
+          "psnr_db": 30.805,
+          "ssim": 0.8074,
+          "edge_retention": 0.867,
+          "temporal_diff_psnr_db": 31.493,
+          "pack_ms": 44.86,
+          "unpack_ms": 6.14
         },
         "Q5_T1": {
-          "bytes": 324863,
-          "kbps": 848.62,
-          "pct_of_full": 75.3,
-          "psnr_db": 36.502,
-          "ssim": 0.9309,
-          "edge_retention": 0.9566,
-          "temporal_diff_psnr_db": 36.885,
-          "pack_ms": 62.12,
-          "unpack_ms": 10.86
+          "bytes": 322473,
+          "kbps": 842.38,
+          "pct_of_full": 75.2,
+          "psnr_db": 36.511,
+          "ssim": 0.931,
+          "edge_retention": 0.9573,
+          "temporal_diff_psnr_db": 36.893,
+          "pack_ms": 44.86,
+          "unpack_ms": 9.98
         },
         "Q5_T2": {
-          "bytes": 431656,
-          "kbps": 1127.59,
+          "bytes": 429079,
+          "kbps": 1120.86,
           "pct_of_full": 100.0,
-          "psnr_db": 48.558,
-          "ssim": 0.9969,
-          "edge_retention": 0.995,
-          "temporal_diff_psnr_db": 46.949,
-          "pack_ms": 62.12,
-          "unpack_ms": 14.36
+          "psnr_db": 48.785,
+          "ssim": 0.997,
+          "edge_retention": 0.9959,
+          "temporal_diff_psnr_db": 47.072,
+          "pack_ms": 44.86,
+          "unpack_ms": 13.07
         }
       }
     },
@@ -373,122 +373,122 @@
       "resolution": "832x480",
       "independent": {
         "Q1": {
-          "bytes": 76941,
-          "kbps": 142.04,
-          "psnr_db": 32.773,
-          "ssim": 0.9116,
-          "edge_retention": 0.87,
-          "temporal_diff_psnr_db": 33.503,
-          "pack_ms": 42.69,
-          "unpack_ms": 4.0
+          "bytes": 77582,
+          "kbps": 143.23,
+          "psnr_db": 32.927,
+          "ssim": 0.9145,
+          "edge_retention": 0.8762,
+          "temporal_diff_psnr_db": 33.517,
+          "pack_ms": 35.46,
+          "unpack_ms": 4.09
         },
         "Q2": {
-          "bytes": 143625,
-          "kbps": 265.15,
-          "psnr_db": 35.812,
-          "ssim": 0.9557,
-          "edge_retention": 0.9326,
-          "temporal_diff_psnr_db": 35.807,
-          "pack_ms": 49.41,
-          "unpack_ms": 6.43
+          "bytes": 144210,
+          "kbps": 266.23,
+          "psnr_db": 36.008,
+          "ssim": 0.9574,
+          "edge_retention": 0.937,
+          "temporal_diff_psnr_db": 35.844,
+          "pack_ms": 41.05,
+          "unpack_ms": 5.79
         },
         "Q3": {
-          "bytes": 235192,
-          "kbps": 434.2,
-          "psnr_db": 39.335,
-          "ssim": 0.9802,
-          "edge_retention": 0.9691,
-          "temporal_diff_psnr_db": 38.667,
-          "pack_ms": 56.94,
-          "unpack_ms": 9.49
+          "bytes": 235646,
+          "kbps": 435.04,
+          "psnr_db": 39.548,
+          "ssim": 0.981,
+          "edge_retention": 0.9713,
+          "temporal_diff_psnr_db": 38.724,
+          "pack_ms": 47.87,
+          "unpack_ms": 8.45
         },
         "Q4": {
-          "bytes": 345974,
-          "kbps": 638.72,
-          "psnr_db": 43.191,
-          "ssim": 0.9918,
-          "edge_retention": 0.986,
-          "temporal_diff_psnr_db": 41.959,
-          "pack_ms": 65.54,
-          "unpack_ms": 13.0
+          "bytes": 345427,
+          "kbps": 637.71,
+          "psnr_db": 43.42,
+          "ssim": 0.9922,
+          "edge_retention": 0.9873,
+          "temporal_diff_psnr_db": 42.043,
+          "pack_ms": 55.96,
+          "unpack_ms": 11.17
         },
         "Q5": {
-          "bytes": 497483,
-          "kbps": 918.43,
-          "psnr_db": 48.437,
-          "ssim": 0.9975,
-          "edge_retention": 0.9952,
-          "temporal_diff_psnr_db": 47.161,
-          "pack_ms": 74.56,
-          "unpack_ms": 17.37
+          "bytes": 494304,
+          "kbps": 912.56,
+          "psnr_db": 48.643,
+          "ssim": 0.9976,
+          "edge_retention": 0.9958,
+          "temporal_diff_psnr_db": 47.259,
+          "pack_ms": 65.15,
+          "unpack_ms": 15.28
         }
       },
       "progressive": {
         "Q3_T0": {
-          "bytes": 118593,
-          "kbps": 218.94,
+          "bytes": 118857,
+          "kbps": 219.43,
           "pct_of_full": 50.3,
-          "psnr_db": 30.091,
-          "ssim": 0.82,
-          "edge_retention": 0.8633,
-          "temporal_diff_psnr_db": 31.758,
-          "pack_ms": 56.6,
-          "unpack_ms": 5.06
+          "psnr_db": 30.101,
+          "ssim": 0.8203,
+          "edge_retention": 0.8646,
+          "temporal_diff_psnr_db": 31.764,
+          "pack_ms": 44.48,
+          "unpack_ms": 4.42
         },
         "Q3_T1": {
-          "bytes": 188298,
-          "kbps": 347.63,
+          "bytes": 188614,
+          "kbps": 348.21,
           "pct_of_full": 79.8,
-          "psnr_db": 35.209,
-          "ssim": 0.9387,
-          "edge_retention": 0.9464,
-          "temporal_diff_psnr_db": 35.268,
-          "pack_ms": 56.6,
-          "unpack_ms": 7.44
+          "psnr_db": 35.269,
+          "ssim": 0.9393,
+          "edge_retention": 0.9483,
+          "temporal_diff_psnr_db": 35.29,
+          "pack_ms": 44.48,
+          "unpack_ms": 6.64
         },
         "Q3_T2": {
-          "bytes": 235978,
-          "kbps": 435.65,
+          "bytes": 236432,
+          "kbps": 436.49,
           "pct_of_full": 100.0,
-          "psnr_db": 39.335,
-          "ssim": 0.9802,
-          "edge_retention": 0.9691,
-          "temporal_diff_psnr_db": 38.667,
-          "pack_ms": 56.6,
-          "unpack_ms": 9.24
+          "psnr_db": 39.548,
+          "ssim": 0.981,
+          "edge_retention": 0.9713,
+          "temporal_diff_psnr_db": 38.724,
+          "pack_ms": 44.48,
+          "unpack_ms": 8.03
         },
         "Q5_T0": {
-          "bytes": 224247,
-          "kbps": 413.99,
+          "bytes": 222635,
+          "kbps": 411.02,
           "pct_of_full": 45.0,
-          "psnr_db": 30.271,
+          "psnr_db": 30.272,
           "ssim": 0.8258,
-          "edge_retention": 0.8769,
-          "temporal_diff_psnr_db": 32.095,
-          "pack_ms": 76.54,
-          "unpack_ms": 8.08
+          "edge_retention": 0.8773,
+          "temporal_diff_psnr_db": 32.096,
+          "pack_ms": 55.77,
+          "unpack_ms": 7.32
         },
         "Q5_T1": {
-          "bytes": 374887,
-          "kbps": 692.1,
+          "bytes": 372267,
+          "kbps": 687.26,
           "pct_of_full": 75.2,
-          "psnr_db": 36.389,
-          "ssim": 0.9503,
-          "edge_retention": 0.9673,
-          "temporal_diff_psnr_db": 36.74,
-          "pack_ms": 76.54,
-          "unpack_ms": 12.68
+          "psnr_db": 36.398,
+          "ssim": 0.9504,
+          "edge_retention": 0.9678,
+          "temporal_diff_psnr_db": 36.747,
+          "pack_ms": 55.77,
+          "unpack_ms": 11.7
         },
         "Q5_T2": {
-          "bytes": 498293,
-          "kbps": 919.93,
+          "bytes": 495108,
+          "kbps": 914.05,
           "pct_of_full": 100.0,
-          "psnr_db": 48.437,
-          "ssim": 0.9975,
-          "edge_retention": 0.9952,
-          "temporal_diff_psnr_db": 47.161,
-          "pack_ms": 76.54,
-          "unpack_ms": 16.65
+          "psnr_db": 48.643,
+          "ssim": 0.9976,
+          "edge_retention": 0.9958,
+          "temporal_diff_psnr_db": 47.259,
+          "pack_ms": 55.77,
+          "unpack_ms": 15.18
         }
       }
     },
@@ -498,122 +498,122 @@
       "resolution": "832x480",
       "independent": {
         "Q1": {
-          "bytes": 55074,
-          "kbps": 101.68,
-          "psnr_db": 32.743,
-          "ssim": 0.8409,
-          "edge_retention": 0.7625,
-          "temporal_diff_psnr_db": 35.533,
-          "pack_ms": 40.79,
-          "unpack_ms": 3.15
+          "bytes": 55350,
+          "kbps": 102.18,
+          "psnr_db": 32.88,
+          "ssim": 0.8458,
+          "edge_retention": 0.7705,
+          "temporal_diff_psnr_db": 35.544,
+          "pack_ms": 33.56,
+          "unpack_ms": 3.38
         },
         "Q2": {
-          "bytes": 106010,
-          "kbps": 195.71,
-          "psnr_db": 35.597,
-          "ssim": 0.9178,
-          "edge_retention": 0.8818,
-          "temporal_diff_psnr_db": 37.292,
-          "pack_ms": 45.69,
-          "unpack_ms": 5.02
+          "bytes": 106608,
+          "kbps": 196.81,
+          "psnr_db": 35.803,
+          "ssim": 0.9214,
+          "edge_retention": 0.8893,
+          "temporal_diff_psnr_db": 37.376,
+          "pack_ms": 37.5,
+          "unpack_ms": 4.47
         },
         "Q3": {
-          "bytes": 180740,
-          "kbps": 333.67,
-          "psnr_db": 39.113,
-          "ssim": 0.9635,
-          "edge_retention": 0.9498,
-          "temporal_diff_psnr_db": 39.622,
-          "pack_ms": 52.01,
-          "unpack_ms": 7.83
+          "bytes": 180483,
+          "kbps": 333.2,
+          "psnr_db": 39.327,
+          "ssim": 0.9651,
+          "edge_retention": 0.9538,
+          "temporal_diff_psnr_db": 39.729,
+          "pack_ms": 43.47,
+          "unpack_ms": 7.12
         },
         "Q4": {
-          "bytes": 277493,
-          "kbps": 512.29,
-          "psnr_db": 43.057,
-          "ssim": 0.9853,
-          "edge_retention": 0.9779,
-          "temporal_diff_psnr_db": 42.676,
-          "pack_ms": 59.39,
-          "unpack_ms": 11.01
+          "bytes": 275173,
+          "kbps": 508.01,
+          "psnr_db": 43.256,
+          "ssim": 0.9858,
+          "edge_retention": 0.9796,
+          "temporal_diff_psnr_db": 42.821,
+          "pack_ms": 49.53,
+          "unpack_ms": 9.37
         },
         "Q5": {
-          "bytes": 416140,
-          "kbps": 768.26,
-          "psnr_db": 48.472,
-          "ssim": 0.9958,
-          "edge_retention": 0.9932,
-          "temporal_diff_psnr_db": 48.212,
-          "pack_ms": 68.56,
-          "unpack_ms": 15.26
+          "bytes": 409896,
+          "kbps": 756.73,
+          "psnr_db": 48.64,
+          "ssim": 0.9959,
+          "edge_retention": 0.9941,
+          "temporal_diff_psnr_db": 48.34,
+          "pack_ms": 58.01,
+          "unpack_ms": 13.19
         }
       },
       "progressive": {
         "Q3_T0": {
-          "bytes": 88711,
-          "kbps": 163.77,
-          "pct_of_full": 48.9,
-          "psnr_db": 31.495,
-          "ssim": 0.81,
-          "edge_retention": 0.8006,
-          "temporal_diff_psnr_db": 33.553,
-          "pack_ms": 52.28,
-          "unpack_ms": 4.2
+          "bytes": 88178,
+          "kbps": 162.79,
+          "pct_of_full": 48.6,
+          "psnr_db": 31.509,
+          "ssim": 0.8107,
+          "edge_retention": 0.803,
+          "temporal_diff_psnr_db": 33.564,
+          "pack_ms": 40.74,
+          "unpack_ms": 3.66
         },
         "Q3_T1": {
-          "bytes": 142899,
-          "kbps": 263.81,
-          "pct_of_full": 78.7,
-          "psnr_db": 35.316,
-          "ssim": 0.9163,
-          "edge_retention": 0.9044,
-          "temporal_diff_psnr_db": 36.528,
-          "pack_ms": 52.28,
-          "unpack_ms": 6.07
+          "bytes": 142363,
+          "kbps": 262.82,
+          "pct_of_full": 78.5,
+          "psnr_db": 35.379,
+          "ssim": 0.9175,
+          "edge_retention": 0.9078,
+          "temporal_diff_psnr_db": 36.571,
+          "pack_ms": 40.74,
+          "unpack_ms": 5.35
         },
         "Q3_T2": {
-          "bytes": 181518,
-          "kbps": 335.11,
+          "bytes": 181267,
+          "kbps": 334.65,
           "pct_of_full": 100.0,
-          "psnr_db": 39.113,
-          "ssim": 0.9635,
-          "edge_retention": 0.9498,
-          "temporal_diff_psnr_db": 39.622,
-          "pack_ms": 52.28,
-          "unpack_ms": 7.46
+          "psnr_db": 39.327,
+          "ssim": 0.9651,
+          "edge_retention": 0.9538,
+          "temporal_diff_psnr_db": 39.729,
+          "pack_ms": 40.74,
+          "unpack_ms": 6.72
         },
         "Q5_T0": {
-          "bytes": 183190,
-          "kbps": 338.2,
+          "bytes": 180155,
+          "kbps": 332.59,
           "pct_of_full": 43.9,
-          "psnr_db": 31.762,
-          "ssim": 0.8231,
-          "edge_retention": 0.8241,
-          "temporal_diff_psnr_db": 33.976,
-          "pack_ms": 68.14,
-          "unpack_ms": 6.78
+          "psnr_db": 31.763,
+          "ssim": 0.8232,
+          "edge_retention": 0.8245,
+          "temporal_diff_psnr_db": 33.978,
+          "pack_ms": 48.86,
+          "unpack_ms": 6.23
         },
         "Q5_T1": {
-          "bytes": 311159,
-          "kbps": 574.45,
-          "pct_of_full": 74.6,
-          "psnr_db": 36.616,
-          "ssim": 0.9392,
-          "edge_retention": 0.9387,
-          "temporal_diff_psnr_db": 38.183,
-          "pack_ms": 68.14,
-          "unpack_ms": 10.94
+          "bytes": 306083,
+          "kbps": 565.08,
+          "pct_of_full": 74.5,
+          "psnr_db": 36.623,
+          "ssim": 0.9393,
+          "edge_retention": 0.9395,
+          "temporal_diff_psnr_db": 38.192,
+          "pack_ms": 48.86,
+          "unpack_ms": 9.89
         },
         "Q5_T2": {
-          "bytes": 416919,
-          "kbps": 769.7,
+          "bytes": 410636,
+          "kbps": 758.1,
           "pct_of_full": 100.0,
-          "psnr_db": 48.472,
-          "ssim": 0.9958,
-          "edge_retention": 0.9932,
-          "temporal_diff_psnr_db": 48.212,
-          "pack_ms": 68.14,
-          "unpack_ms": 14.77
+          "psnr_db": 48.64,
+          "ssim": 0.9959,
+          "edge_retention": 0.9941,
+          "temporal_diff_psnr_db": 48.34,
+          "pack_ms": 48.86,
+          "unpack_ms": 13.03
         }
       }
     },
@@ -629,8 +629,8 @@
           "ssim": 0.8915,
           "edge_retention": 0.8133,
           "temporal_diff_psnr_db": 32.977,
-          "pack_ms": 38.61,
-          "unpack_ms": 3.01
+          "pack_ms": 30.72,
+          "unpack_ms": 3.24
         },
         "Q2": {
           "bytes": 102427,
@@ -639,8 +639,8 @@
           "ssim": 0.938,
           "edge_retention": 0.8958,
           "temporal_diff_psnr_db": 35.147,
-          "pack_ms": 46.61,
-          "unpack_ms": 4.67
+          "pack_ms": 35.56,
+          "unpack_ms": 4.55
         },
         "Q3": {
           "bytes": 176494,
@@ -649,8 +649,8 @@
           "ssim": 0.9685,
           "edge_retention": 0.95,
           "temporal_diff_psnr_db": 37.962,
-          "pack_ms": 50.74,
-          "unpack_ms": 7.32
+          "pack_ms": 41.76,
+          "unpack_ms": 6.35
         },
         "Q4": {
           "bytes": 268358,
@@ -659,8 +659,8 @@
           "ssim": 0.9854,
           "edge_retention": 0.9775,
           "temporal_diff_psnr_db": 41.199,
-          "pack_ms": 58.65,
-          "unpack_ms": 10.08
+          "pack_ms": 49.31,
+          "unpack_ms": 8.61
         },
         "Q5": {
           "bytes": 399565,
@@ -669,8 +669,8 @@
           "ssim": 0.995,
           "edge_retention": 0.992,
           "temporal_diff_psnr_db": 45.791,
-          "pack_ms": 68.42,
-          "unpack_ms": 13.97
+          "pack_ms": 58.96,
+          "unpack_ms": 12.4
         }
       },
       "progressive": {
@@ -682,8 +682,8 @@
           "ssim": 0.8354,
           "edge_retention": 0.8426,
           "temporal_diff_psnr_db": 31.798,
-          "pack_ms": 50.51,
-          "unpack_ms": 4.07
+          "pack_ms": 38.35,
+          "unpack_ms": 3.56
         },
         "Q3_T1": {
           "bytes": 145886,
@@ -693,8 +693,8 @@
           "ssim": 0.9391,
           "edge_retention": 0.9224,
           "temporal_diff_psnr_db": 35.611,
-          "pack_ms": 50.51,
-          "unpack_ms": 5.7
+          "pack_ms": 38.35,
+          "unpack_ms": 5.13
         },
         "Q3_T2": {
           "bytes": 177112,
@@ -704,8 +704,8 @@
           "ssim": 0.9685,
           "edge_retention": 0.95,
           "temporal_diff_psnr_db": 37.962,
-          "pack_ms": 50.51,
-          "unpack_ms": 7.05
+          "pack_ms": 38.35,
+          "unpack_ms": 6.13
         },
         "Q5_T0": {
           "bytes": 186986,
@@ -715,8 +715,8 @@
           "ssim": 0.8461,
           "edge_retention": 0.8638,
           "temporal_diff_psnr_db": 32.192,
-          "pack_ms": 68.48,
-          "unpack_ms": 6.48
+          "pack_ms": 49.83,
+          "unpack_ms": 6.12
         },
         "Q5_T1": {
           "bytes": 307081,
@@ -726,8 +726,8 @@
           "ssim": 0.9587,
           "edge_retention": 0.9549,
           "temporal_diff_psnr_db": 37.558,
-          "pack_ms": 68.48,
-          "unpack_ms": 10.2
+          "pack_ms": 49.83,
+          "unpack_ms": 9.51
         },
         "Q5_T2": {
           "bytes": 400192,
@@ -737,8 +737,8 @@
           "ssim": 0.995,
           "edge_retention": 0.992,
           "temporal_diff_psnr_db": 45.791,
-          "pack_ms": 68.48,
-          "unpack_ms": 13.22
+          "pack_ms": 49.83,
+          "unpack_ms": 12.37
         }
       }
     },
@@ -748,122 +748,122 @@
       "resolution": "832x480",
       "independent": {
         "Q1": {
-          "bytes": 95799,
-          "kbps": 109.48,
-          "psnr_db": 33.328,
-          "ssim": 0.8793,
-          "edge_retention": 0.817,
-          "temporal_diff_psnr_db": 34.077,
-          "pack_ms": 66.76,
-          "unpack_ms": 5.73
+          "bytes": 96521,
+          "kbps": 110.31,
+          "psnr_db": 33.418,
+          "ssim": 0.8817,
+          "edge_retention": 0.8208,
+          "temporal_diff_psnr_db": 34.098,
+          "pack_ms": 55.42,
+          "unpack_ms": 6.09
         },
         "Q2": {
-          "bytes": 187510,
-          "kbps": 214.3,
-          "psnr_db": 36.241,
-          "ssim": 0.9374,
-          "edge_retention": 0.9056,
-          "temporal_diff_psnr_db": 36.259,
-          "pack_ms": 76.02,
-          "unpack_ms": 8.98
+          "bytes": 188670,
+          "kbps": 215.62,
+          "psnr_db": 36.361,
+          "ssim": 0.9393,
+          "edge_retention": 0.9089,
+          "temporal_diff_psnr_db": 36.314,
+          "pack_ms": 63.19,
+          "unpack_ms": 7.91
         },
         "Q3": {
-          "bytes": 317766,
-          "kbps": 363.16,
-          "psnr_db": 39.733,
-          "ssim": 0.9716,
-          "edge_retention": 0.9574,
-          "temporal_diff_psnr_db": 39.05,
-          "pack_ms": 87.54,
-          "unpack_ms": 13.54
+          "bytes": 318549,
+          "kbps": 364.06,
+          "psnr_db": 39.868,
+          "ssim": 0.9725,
+          "edge_retention": 0.959,
+          "temporal_diff_psnr_db": 39.119,
+          "pack_ms": 74.91,
+          "unpack_ms": 12.8
         },
         "Q4": {
-          "bytes": 473852,
-          "kbps": 541.55,
-          "psnr_db": 43.547,
-          "ssim": 0.988,
-          "edge_retention": 0.9805,
-          "temporal_diff_psnr_db": 42.327,
-          "pack_ms": 100.09,
-          "unpack_ms": 18.66
+          "bytes": 473631,
+          "kbps": 541.29,
+          "psnr_db": 43.709,
+          "ssim": 0.9885,
+          "edge_retention": 0.9818,
+          "temporal_diff_psnr_db": 42.427,
+          "pack_ms": 84.91,
+          "unpack_ms": 15.9
         },
         "Q5": {
-          "bytes": 691078,
-          "kbps": 789.8,
-          "psnr_db": 48.82,
-          "ssim": 0.9964,
-          "edge_retention": 0.9931,
-          "temporal_diff_psnr_db": 47.683,
-          "pack_ms": 115.57,
-          "unpack_ms": 25.34
+          "bytes": 688138,
+          "kbps": 786.44,
+          "psnr_db": 48.996,
+          "ssim": 0.9966,
+          "edge_retention": 0.9939,
+          "temporal_diff_psnr_db": 47.815,
+          "pack_ms": 99.11,
+          "unpack_ms": 21.94
         }
       },
       "progressive": {
         "Q3_T0": {
-          "bytes": 163888,
-          "kbps": 187.3,
+          "bytes": 164333,
+          "kbps": 187.81,
           "pct_of_full": 51.4,
-          "psnr_db": 31.379,
-          "ssim": 0.8248,
-          "edge_retention": 0.8358,
-          "temporal_diff_psnr_db": 32.94,
-          "pack_ms": 87.47,
-          "unpack_ms": 7.45
+          "psnr_db": 31.389,
+          "ssim": 0.8253,
+          "edge_retention": 0.8369,
+          "temporal_diff_psnr_db": 32.951,
+          "pack_ms": 68.31,
+          "unpack_ms": 6.57
         },
         "Q3_T1": {
-          "bytes": 258398,
-          "kbps": 295.31,
+          "bytes": 259090,
+          "kbps": 296.1,
           "pct_of_full": 81.0,
-          "psnr_db": 36.163,
-          "ssim": 0.9314,
-          "edge_retention": 0.9255,
-          "temporal_diff_psnr_db": 36.139,
-          "pack_ms": 87.47,
-          "unpack_ms": 10.77
+          "psnr_db": 36.212,
+          "ssim": 0.9323,
+          "edge_retention": 0.927,
+          "temporal_diff_psnr_db": 36.172,
+          "pack_ms": 68.31,
+          "unpack_ms": 9.7
         },
         "Q3_T2": {
-          "bytes": 318969,
-          "kbps": 364.54,
+          "bytes": 319770,
+          "kbps": 365.45,
           "pct_of_full": 100.0,
-          "psnr_db": 39.733,
-          "ssim": 0.9716,
-          "edge_retention": 0.9574,
-          "temporal_diff_psnr_db": 39.05,
-          "pack_ms": 87.47,
-          "unpack_ms": 13.26
+          "psnr_db": 39.868,
+          "ssim": 0.9725,
+          "edge_retention": 0.959,
+          "temporal_diff_psnr_db": 39.119,
+          "pack_ms": 68.31,
+          "unpack_ms": 11.65
         },
         "Q5_T0": {
-          "bytes": 317657,
-          "kbps": 363.04,
-          "pct_of_full": 45.9,
-          "psnr_db": 31.605,
-          "ssim": 0.8344,
-          "edge_retention": 0.8545,
-          "temporal_diff_psnr_db": 33.359,
-          "pack_ms": 115.13,
-          "unpack_ms": 11.95
+          "bytes": 315643,
+          "kbps": 360.73,
+          "pct_of_full": 45.8,
+          "psnr_db": 31.607,
+          "ssim": 0.8345,
+          "edge_retention": 0.8551,
+          "temporal_diff_psnr_db": 33.361,
+          "pack_ms": 83.79,
+          "unpack_ms": 10.77
         },
         "Q5_T1": {
-          "bytes": 529584,
-          "kbps": 605.24,
-          "pct_of_full": 76.5,
-          "psnr_db": 37.562,
-          "ssim": 0.9489,
-          "edge_retention": 0.9538,
-          "temporal_diff_psnr_db": 37.872,
-          "pack_ms": 115.13,
-          "unpack_ms": 18.61
+          "bytes": 526715,
+          "kbps": 601.96,
+          "pct_of_full": 76.4,
+          "psnr_db": 37.571,
+          "ssim": 0.949,
+          "edge_retention": 0.9544,
+          "temporal_diff_psnr_db": 37.882,
+          "pack_ms": 83.79,
+          "unpack_ms": 16.96
         },
         "Q5_T2": {
-          "bytes": 692340,
-          "kbps": 791.25,
+          "bytes": 689379,
+          "kbps": 787.86,
           "pct_of_full": 100.0,
-          "psnr_db": 48.82,
-          "ssim": 0.9964,
-          "edge_retention": 0.9931,
-          "temporal_diff_psnr_db": 47.683,
-          "pack_ms": 115.13,
-          "unpack_ms": 24.19
+          "psnr_db": 48.996,
+          "ssim": 0.9966,
+          "edge_retention": 0.9939,
+          "temporal_diff_psnr_db": 47.815,
+          "pack_ms": 83.79,
+          "unpack_ms": 21.79
         }
       }
     }

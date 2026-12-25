@@ -4,6 +4,9 @@
  */
 
 #include "nmr_common.h"
+#if !defined(__wasm__)
+#include <sched.h>
+#endif
 
 #define NMR_VERSION_V2 2
 #define NMR_FIXED_HDR_SIZE 30
@@ -566,6 +569,7 @@ static int32_t nmr_decode_coeff_rans(
     return nmr_extract_rans_band_alphas(rans_coeff, rans_len, ch, alphas);
 }
 
+#if !defined(__wasm__)
 typedef struct {
     nmr_decoder_t *dec;
     const float *mc_ref;
@@ -614,6 +618,155 @@ static void nmr_p_mc_rans_worker(int tid, int n_threads, void *arg) {
     }
 }
 
+static inline void nmr_decoder_cpu_relax(void) {
+#if defined(__x86_64__) || defined(__i386__)
+    __asm__ __volatile__("pause");
+#elif defined(__aarch64__) || defined(__arm__)
+    __asm__ __volatile__("yield");
+#endif
+}
+
+typedef struct {
+    nmr_decoder_t *dec;
+    const float *mc_ref;
+    const uint8_t *rans_coeff;
+    int32_t rans_len;
+    int32_t ch;
+    int32_t lat_h;
+    int32_t lat_w;
+    int32_t bh;
+    int32_t bw;
+    int32_t max_tier;
+    int32_t is_i_chunk;
+    int32_t n_sub;
+    double step_t;
+    size_t n_sp;
+    size_t ch_blk_elems;
+    char pad0[64];
+    int32_t ready_ch;
+    int32_t rans_done;
+    int32_t decoded_ch;
+    int32_t rans_rc;
+    char pad1[64];
+    int32_t claim_ch;
+    int32_t post_err;
+    char pad2[64];
+    int32_t mc_rc;
+    int32_t mc_done;
+} nmr_pipeline_ctx_t;
+
+static inline int32_t nmr_pipeline_claim_ch(int32_t *claim_ch, int32_t limit) {
+    int32_t cur = __atomic_load_n(claim_ch, __ATOMIC_RELAXED);
+    while (cur < limit) {
+        if (__atomic_compare_exchange_n(
+                claim_ch, &cur, cur + 1, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            return cur;
+        }
+    }
+    return -1;
+}
+
+static inline int32_t nmr_pipeline_process_ch(const nmr_pipeline_ctx_t *c, int32_t k) {
+    nmr_decoder_t *dec = c->dec;
+    const size_t blk_off = (size_t)k * c->ch_blk_elems;
+    const size_t plane_off = (size_t)k * c->n_sp;
+    float *out_plane = c->is_i_chunk ? (dec->idct_buf + plane_off) : (dec->pred_buf + plane_off);
+    return nmr_dequant_idct8_add_plane_cpu(
+        dec->q_blocks + blk_off, c->bh, c->bw, c->lat_h, c->lat_w,
+        c->step_t, dec->alphas + (size_t)k * N_BANDS,
+        c->is_i_chunk, c->is_i_chunk ? 0 : 1, out_plane
+    );
+}
+
+static void nmr_pipeline_worker(int tid, int n_threads, void *arg) {
+    nmr_pipeline_ctx_t *c = (nmr_pipeline_ctx_t *)arg;
+    nmr_decoder_t *dec = c->dec;
+    if (n_threads <= 1) {
+        if (!c->is_i_chunk) {
+            c->mc_rc = mc_reconstruct_f32_scratch(
+                c->mc_ref, c->ch, c->lat_h, c->lat_w,
+                dec->mvs_8, dec->split_flags,
+                (c->n_sub > 0) ? dec->sub_deltas : NULL, c->n_sub,
+                dec->subpel_scale, dec->obmc,
+                dec->pred_buf, &dec->mc_scratch);
+            if (c->mc_rc != 0) {
+                return;
+            }
+        }
+        c->rans_rc = rans_decode_blocks_v3_with_progress(
+            c->rans_coeff, c->rans_len, c->ch, c->bh, c->bw, c->max_tier,
+            dec->q_blocks, dec->alphas, &c->decoded_ch, 0, NULL);
+        c->claim_ch = 0;
+        return;
+    }
+    if (tid == 0) {
+        c->rans_rc = rans_decode_blocks_v3_with_progress(
+            c->rans_coeff, c->rans_len, c->ch, c->bh, c->bw, c->max_tier,
+            dec->q_blocks, dec->alphas, &c->decoded_ch, 0, &c->ready_ch);
+        __atomic_store_n(&c->rans_done, 1, __ATOMIC_RELEASE);
+        if (c->rans_rc == 0 && (c->is_i_chunk || (__atomic_load_n(&c->mc_done, __ATOMIC_ACQUIRE) && c->mc_rc == 0))) {
+            const int32_t limit = c->decoded_ch;
+            for (;;) {
+                int32_t k = nmr_pipeline_claim_ch(&c->claim_ch, limit);
+                if (k < 0) {
+                    break;
+                }
+                if (nmr_pipeline_process_ch(c, k) != 0) {
+                    __atomic_store_n(&c->post_err, -1, __ATOMIC_RELAXED);
+                    break;
+                }
+            }
+        }
+    } else if (tid == 1) {
+        if (!c->is_i_chunk) {
+            c->mc_rc = mc_reconstruct_f32_scratch(
+                c->mc_ref, c->ch, c->lat_h, c->lat_w,
+                dec->mvs_8, dec->split_flags,
+                (c->n_sub > 0) ? dec->sub_deltas : NULL, c->n_sub,
+                dec->subpel_scale, dec->obmc,
+                dec->pred_buf, &dec->mc_scratch);
+            __atomic_store_n(&c->mc_done, 1, __ATOMIC_RELEASE);
+            if (c->mc_rc != 0) {
+                return;
+            }
+        }
+        int idle_spins = 0;
+        for (;;) {
+            int32_t avail = __atomic_load_n(&c->ready_ch, __ATOMIC_ACQUIRE);
+            int32_t k = nmr_pipeline_claim_ch(&c->claim_ch, avail);
+            if (k >= 0) {
+                idle_spins = 0;
+                if (nmr_pipeline_process_ch(c, k) != 0) {
+                    __atomic_store_n(&c->post_err, -1, __ATOMIC_RELAXED);
+                    break;
+                }
+                continue;
+            }
+            if (__atomic_load_n(&c->rans_done, __ATOMIC_ACQUIRE)) {
+                avail = __atomic_load_n(&c->ready_ch, __ATOMIC_ACQUIRE);
+                k = nmr_pipeline_claim_ch(&c->claim_ch, avail);
+                if (k >= 0) {
+                    if (nmr_pipeline_process_ch(c, k) != 0) {
+                        __atomic_store_n(&c->post_err, -1, __ATOMIC_RELAXED);
+                        break;
+                    }
+                    continue;
+                }
+                break;
+            }
+            if (idle_spins < 512) {
+                for (int spin = 0; spin < 16; ++spin) {
+                    nmr_decoder_cpu_relax();
+                }
+                idle_spins++;
+            } else {
+                sched_yield();
+            }
+        }
+    }
+}
+#endif
+
 typedef struct {
     nmr_decoder_t *dec;
     int32_t decoded_ch;
@@ -647,33 +800,13 @@ static void nmr_post_rans_worker(int tid, int n_threads, void *arg) {
     for (int32_t k = c_start; k < c_end; ++k) {
         const size_t blk_off = (size_t)k * ch_blk_elems;
         const size_t plane_off = (size_t)k * n_sp;
-        if (nmr_dequantize_v2_blocks(
-                dec->q_blocks + blk_off, 1, c->bh, c->bw, c->step_t,
-                dec->alphas + (size_t)k * N_BANDS, c->is_i_chunk,
-                dec->rec_blocks + blk_off) != 0) {
+        float *out_plane = c->is_i_chunk ? (dec->idct_buf + plane_off) : (dec->pred_buf + plane_off);
+        if (nmr_dequant_idct8_add_plane_cpu(
+                dec->q_blocks + blk_off, c->bh, c->bw, c->lat_h, c->lat_w,
+                c->step_t, dec->alphas + (size_t)k * N_BANDS,
+                c->is_i_chunk, c->is_i_chunk ? 0 : 1, out_plane) != 0) {
             nmr_post_rans_record_err(&c->err);
             return;
-        }
-        if (c->is_i_chunk) {
-            if (nmr_idct8_2d_cpu(
-                    dec->rec_blocks + blk_off, 1, c->bh, c->bw, c->lat_h, c->lat_w,
-                    dec->z_hat_prev + plane_off) != 0) {
-                nmr_post_rans_record_err(&c->err);
-                return;
-            }
-        } else {
-            if (nmr_idct8_2d_cpu(
-                    dec->rec_blocks + blk_off, 1, c->bh, c->bw, c->lat_h, c->lat_w,
-                    dec->idct_buf + plane_off) != 0) {
-                nmr_post_rans_record_err(&c->err);
-                return;
-            }
-            const float *pred = dec->pred_buf + plane_off;
-            const float *resid = dec->idct_buf + plane_off;
-            float *dst = dec->z_hat_prev + plane_off;
-            for (size_t i = 0; i < n_sp; ++i) {
-                dst[i] = pred[i] + resid[i];
-            }
         }
     }
 }
@@ -881,16 +1014,22 @@ NMR_API int32_t nmr_decoder_decode_chunk_tier(
         return -1;
     }
 
+#if !defined(__wasm__)
     const int n_threads = nmr_effective_thread_count();
+#endif
+    const size_t n_sp = dec->n_spatial;
+    const size_t ch_blk_elems = (size_t)n_blocks * 64u;
     int32_t decoded_ch = ch;
-    if (is_i_chunk) {
-        if (nmr_decode_coeff_rans(
-                rans_coeff, rans_len, ch, bh, bw, max_tier,
-                dec->q_blocks, dec->alphas, &decoded_ch) != 0) {
-            return -1;
-        }
-    } else if (n_threads >= 2) {
-        nmr_p_mc_rans_ctx_t p_ctx = {
+    int pipelined = 0;
+
+#if !defined(__wasm__)
+    const int is_v3_payload = (rans_len > 0 && (
+        rans_coeff[0] == NMR2_RANS_V3_TAG ||
+        rans_coeff[0] == NMR2_RANS_V3_PROG_TAG ||
+        rans_coeff[0] == 0u
+    ));
+    if (n_threads >= 2 && is_v3_payload) {
+        nmr_pipeline_ctx_t pipe_ctx = {
             .dec = dec,
             .mc_ref = mc_ref,
             .rans_coeff = rans_coeff,
@@ -901,68 +1040,130 @@ NMR_API int32_t nmr_decoder_decode_chunk_tier(
             .bh = bh,
             .bw = bw,
             .max_tier = max_tier,
+            .is_i_chunk = is_i_chunk,
             .n_sub = decoded_n_sub,
+            .step_t = step_t,
+            .n_sp = n_sp,
+            .ch_blk_elems = ch_blk_elems,
+            .ready_ch = 0,
+            .rans_done = 0,
             .decoded_ch = ch,
-            .mc_rc = 0,
             .rans_rc = 0,
+            .claim_ch = 0,
+            .post_err = 0,
+            .mc_rc = 0,
+            .mc_done = 0,
         };
-        nmr_pool_dispatch(nmr_p_mc_rans_worker, &p_ctx, 2);
-        if (p_ctx.mc_rc != 0 || p_ctx.rans_rc != 0) {
+        nmr_pool_dispatch(nmr_pipeline_worker, &pipe_ctx, 2);
+        if (pipe_ctx.mc_rc != 0 || pipe_ctx.rans_rc != 0 || pipe_ctx.post_err != 0) {
             return -1;
         }
-        decoded_ch = p_ctx.decoded_ch;
-    } else {
-        if (mc_reconstruct_f32_scratch(
-                mc_ref, ch, lat_h, lat_w,
-                dec->mvs_8, dec->split_flags,
-                (decoded_n_sub > 0) ? dec->sub_deltas : NULL, decoded_n_sub,
-                dec->subpel_scale, dec->obmc,
-                dec->pred_buf, &dec->mc_scratch) != 0) {
-            return -1;
+        decoded_ch = pipe_ctx.decoded_ch;
+        for (int32_t k = pipe_ctx.claim_ch; k < decoded_ch; ++k) {
+            if (nmr_pipeline_process_ch(&pipe_ctx, k) != 0) {
+                return -1;
+            }
         }
-        if (nmr_decode_coeff_rans(
-                rans_coeff, rans_len, ch, bh, bw, max_tier,
-                dec->q_blocks, dec->alphas, &decoded_ch) != 0) {
-            return -1;
+        pipelined = 1;
+    }
+#endif
+
+    if (!pipelined) {
+        if (is_i_chunk) {
+            if (nmr_decode_coeff_rans(
+                    rans_coeff, rans_len, ch, bh, bw, max_tier,
+                    dec->q_blocks, dec->alphas, &decoded_ch) != 0) {
+                return -1;
+            }
+        } else {
+#if !defined(__wasm__)
+            if (n_threads >= 2) {
+                nmr_p_mc_rans_ctx_t p_ctx = {
+                    .dec = dec,
+                    .mc_ref = mc_ref,
+                    .rans_coeff = rans_coeff,
+                    .rans_len = rans_len,
+                    .ch = ch,
+                    .lat_h = lat_h,
+                    .lat_w = lat_w,
+                    .bh = bh,
+                    .bw = bw,
+                    .max_tier = max_tier,
+                    .n_sub = decoded_n_sub,
+                    .decoded_ch = ch,
+                    .mc_rc = 0,
+                    .rans_rc = 0,
+                };
+                nmr_pool_dispatch(nmr_p_mc_rans_worker, &p_ctx, 2);
+                if (p_ctx.mc_rc != 0 || p_ctx.rans_rc != 0) {
+                    return -1;
+                }
+                decoded_ch = p_ctx.decoded_ch;
+            } else
+#endif
+            {
+                if (mc_reconstruct_f32_scratch(
+                        mc_ref, ch, lat_h, lat_w,
+                        dec->mvs_8, dec->split_flags,
+                        (decoded_n_sub > 0) ? dec->sub_deltas : NULL, decoded_n_sub,
+                        dec->subpel_scale, dec->obmc,
+                        dec->pred_buf, &dec->mc_scratch) != 0) {
+                    return -1;
+                }
+                if (nmr_decode_coeff_rans(
+                        rans_coeff, rans_len, ch, bh, bw, max_tier,
+                        dec->q_blocks, dec->alphas, &decoded_ch) != 0) {
+                    return -1;
+                }
+            }
+        }
+
+        if (decoded_ch > 0) {
+            nmr_post_rans_ctx_t post_ctx = {
+                .dec = dec,
+                .decoded_ch = decoded_ch,
+                .bh = bh,
+                .bw = bw,
+                .lat_h = lat_h,
+                .lat_w = lat_w,
+                .is_i_chunk = is_i_chunk,
+                .step_t = step_t,
+                .n_sp = n_sp,
+                .ch_blk_elems = ch_blk_elems,
+                .err = 0,
+            };
+#if !defined(__wasm__)
+            int post_threads = n_threads;
+            if (post_threads > decoded_ch) {
+                post_threads = decoded_ch;
+            }
+            if (post_threads >= 2) {
+                nmr_pool_dispatch(nmr_post_rans_worker, &post_ctx, post_threads);
+            } else {
+                nmr_post_rans_worker(0, 1, &post_ctx);
+            }
+#else
+            nmr_post_rans_worker(0, 1, &post_ctx);
+#endif
+            if (post_ctx.err != 0) {
+                return -1;
+            }
         }
     }
 
-    const size_t n_sp = dec->n_spatial;
     const size_t dec_elems = (size_t)decoded_ch * n_sp;
     const size_t rem_elems = dec->n_elems - dec_elems;
-    if (decoded_ch > 0) {
-        nmr_post_rans_ctx_t post_ctx = {
-            .dec = dec,
-            .decoded_ch = decoded_ch,
-            .bh = bh,
-            .bw = bw,
-            .lat_h = lat_h,
-            .lat_w = lat_w,
-            .is_i_chunk = is_i_chunk,
-            .step_t = step_t,
-            .n_sp = n_sp,
-            .ch_blk_elems = (size_t)n_blocks * 64u,
-            .err = 0,
-        };
-        int post_threads = n_threads;
-        if (post_threads > decoded_ch) {
-            post_threads = decoded_ch;
+    if (is_i_chunk) {
+        if (rem_elems > 0u) {
+            memset(dec->idct_buf + dec_elems, 0, rem_elems * sizeof(float));
         }
-        if (post_threads >= 2) {
-            nmr_pool_dispatch(nmr_post_rans_worker, &post_ctx, post_threads);
-        } else {
-            nmr_post_rans_worker(0, 1, &post_ctx);
-        }
-        if (post_ctx.err != 0) {
-            return -1;
-        }
-    }
-    if (rem_elems > 0u) {
-        if (is_i_chunk) {
-            memset(dec->z_hat_prev + dec_elems, 0, rem_elems * sizeof(float));
-        } else {
-            memcpy(dec->z_hat_prev + dec_elems, dec->pred_buf + dec_elems, rem_elems * sizeof(float));
-        }
+        float *tmp_ptr = dec->z_hat_prev;
+        dec->z_hat_prev = dec->idct_buf;
+        dec->idct_buf = tmp_ptr;
+    } else {
+        float *tmp_ptr = dec->z_hat_prev;
+        dec->z_hat_prev = dec->pred_buf;
+        dec->pred_buf = tmp_ptr;
     }
 
     if (commit_klt) {

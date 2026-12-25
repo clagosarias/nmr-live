@@ -168,6 +168,40 @@ def _pack_nmrl_v1(
     return b"".join([header_bytes, prompt_bytes, meta_bytes, scales_bytes, lengths_bytes, *chunk_blobs])
 
 
+def _reflect_block_indices(n: int) -> list[int]:
+    """Block-local periodic half-sample reflection offsets for a partial 8-sample border."""
+    period = 2 * n
+    return [t if t < n else (period - 1 - t) for t in (k % period for k in range(8))]
+
+
+def _pad_dct8_border_symmetric(x_chw: np.ndarray) -> np.ndarray:
+    """Pad partial border blocks to multiples of 8 with per-block periodic symmetric reflection."""
+    _, h, w = x_chw.shape
+    rem_h = h % 8
+    rem_w = w % 8
+    if rem_h == 0 and rem_w == 0:
+        return x_chw
+    out = x_chw
+    if rem_h != 0:
+        y0 = h - rem_h
+        row_idx = [y0 + idx for idx in _reflect_block_indices(rem_h)[rem_h:]]
+        out = np.concatenate([out, out[:, row_idx, :]], axis=1)
+    if rem_w != 0:
+        x0 = w - rem_w
+        col_idx = [x0 + idx for idx in _reflect_block_indices(rem_w)[rem_w:]]
+        out = np.concatenate([out, out[:, :, col_idx]], axis=2)
+    return out
+
+
+def _dct8_encode_blocks(x_chw: np.ndarray) -> tuple[np.ndarray, tuple[int, int]]:
+    """Forward 8x8 DCT using per-block periodic symmetric border padding on both CPU and MLX."""
+    if _use_mlx():
+        h, w = int(x_chw.shape[1]), int(x_chw.shape[2])
+        blks, _ = dct8_mlx(_pad_dct8_border_symmetric(x_chw))
+        return blks, (h, w)
+    return dct8_mlx(x_chw)
+
+
 def _encode_v2_p_chunk(
     cur_klt: np.ndarray,
     z_hat_prev: np.ndarray,
@@ -213,7 +247,7 @@ def _encode_v2_p_chunk(
         )
     res = cur_klt - pred
     res_energy = sum_sq_f32_c(res)
-    blks, hw = dct8_mlx(res)
+    blks, hw = _dct8_encode_blocks(res)
     q = _quantize_v2_blocks(blks, step_t, is_i_chunk=False)
     q = rdoq_prune_blocks_c(
         blks,
@@ -279,7 +313,7 @@ def _encode_v2_chunk(
     else:
         step_t = base_step * _V2_I_QP_MULT
         tag = _V2_TAG_I
-    blks, hw = dct8_mlx(cur_klt)
+    blks, hw = _dct8_encode_blocks(cur_klt)
     q = _quantize_v2_blocks(blks, step_t, is_i_chunk=True)
     q = rdoq_prune_blocks_c(
         blks,

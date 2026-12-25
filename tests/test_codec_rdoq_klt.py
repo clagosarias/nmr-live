@@ -1326,9 +1326,9 @@ def test_dequantize_v2_blocks_laplace_table_unquantized_fallback_and_idct8_parit
 
         fwd_c, fwd_hw = dct8_2d_c(got_sp)
         assert fwd_hw == (h, w)
-        pad_h = bh * 8 - h
-        pad_w = bw * 8 - w
-        padded = np.pad(got_sp, ((0, 0), (0, pad_h), (0, pad_w)), mode="edge").astype(np.float64)
+        from nmr_live._codec_chunks import _pad_dct8_border_symmetric
+
+        padded = _pad_dct8_border_symmetric(got_sp).astype(np.float64)
         padded_blks = padded.reshape(4, bh, 8, bw, 8).transpose(0, 1, 3, 2, 4)
         fwd_ref = np.einsum("ij,...jk,lk->...il", d8_64, padded_blks, d8_64).astype(np.float32)
         assert fwd_c.shape == (4, bh, bw, 8, 8)
