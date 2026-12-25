@@ -326,6 +326,62 @@ static inline void dct8_1d_fwd_inline(const float x[8], float y[8]) {
     y[7] = s_d8[7][0] * d0 + s_d8[7][1] * d1 + s_d8[7][2] * d2 + s_d8[7][3] * d3;
 #endif
 }
+
+#if defined(__AVX2__)
+static inline void dct8_1d_fwd_2rows_lohi_avx2(
+    __m256 lo,
+    __m256 hi,
+    __m256 *out0,
+    __m256 *out1
+) {
+    __m256 hi_rev = _mm256_permute_ps(hi, _MM_SHUFFLE(0, 1, 2, 3));
+    __m256 s = _mm256_add_ps(lo, hi_rev);
+    __m256 d = _mm256_sub_ps(lo, hi_rev);
+
+    __m128 e0 = _mm_loadu_ps(s_d8_even_t[0]);
+    __m128 e1 = _mm_loadu_ps(s_d8_even_t[1]);
+    __m128 e2 = _mm_loadu_ps(s_d8_even_t[2]);
+    __m128 e3 = _mm_loadu_ps(s_d8_even_t[3]);
+    __m128 o0 = _mm_loadu_ps(s_d8_odd_t[0]);
+    __m128 o1 = _mm_loadu_ps(s_d8_odd_t[1]);
+    __m128 o2 = _mm_loadu_ps(s_d8_odd_t[2]);
+    __m128 o3 = _mm_loadu_ps(s_d8_odd_t[3]);
+
+    __m256 ve0 = _mm256_insertf128_ps(_mm256_castps128_ps256(e0), e0, 1);
+    __m256 ve1 = _mm256_insertf128_ps(_mm256_castps128_ps256(e1), e1, 1);
+    __m256 ve2 = _mm256_insertf128_ps(_mm256_castps128_ps256(e2), e2, 1);
+    __m256 ve3 = _mm256_insertf128_ps(_mm256_castps128_ps256(e3), e3, 1);
+    __m256 vo0 = _mm256_insertf128_ps(_mm256_castps128_ps256(o0), o0, 1);
+    __m256 vo1 = _mm256_insertf128_ps(_mm256_castps128_ps256(o1), o1, 1);
+    __m256 vo2 = _mm256_insertf128_ps(_mm256_castps128_ps256(o2), o2, 1);
+    __m256 vo3 = _mm256_insertf128_ps(_mm256_castps128_ps256(o3), o3, 1);
+
+    __m256 ye = _mm256_mul_ps(ve0, _mm256_permute_ps(s, _MM_SHUFFLE(0, 0, 0, 0)));
+    __m256 yo = _mm256_mul_ps(vo0, _mm256_permute_ps(d, _MM_SHUFFLE(0, 0, 0, 0)));
+    ye = MC_FMADD_PS(ve1, _mm256_permute_ps(s, _MM_SHUFFLE(1, 1, 1, 1)), ye);
+    yo = MC_FMADD_PS(vo1, _mm256_permute_ps(d, _MM_SHUFFLE(1, 1, 1, 1)), yo);
+    ye = MC_FMADD_PS(ve2, _mm256_permute_ps(s, _MM_SHUFFLE(2, 2, 2, 2)), ye);
+    yo = MC_FMADD_PS(vo2, _mm256_permute_ps(d, _MM_SHUFFLE(2, 2, 2, 2)), yo);
+    ye = MC_FMADD_PS(ve3, _mm256_permute_ps(s, _MM_SHUFFLE(3, 3, 3, 3)), ye);
+    yo = MC_FMADD_PS(vo3, _mm256_permute_ps(d, _MM_SHUFFLE(3, 3, 3, 3)), yo);
+
+    __m256 u_lo = _mm256_unpacklo_ps(ye, yo);
+    __m256 u_hi = _mm256_unpackhi_ps(ye, yo);
+    *out0 = _mm256_permute2f128_ps(u_lo, u_hi, 0x20);
+    *out1 = _mm256_permute2f128_ps(u_lo, u_hi, 0x31);
+}
+
+static inline void dct8_1d_fwd_2rows_avx2(
+    __m256 row0,
+    __m256 row1,
+    __m256 *out0,
+    __m256 *out1
+) {
+    __m256 lo = _mm256_permute2f128_ps(row0, row1, 0x20);
+    __m256 hi = _mm256_permute2f128_ps(row0, row1, 0x31);
+    dct8_1d_fwd_2rows_lohi_avx2(lo, hi, out0, out1);
+}
+#endif
 extern NMR_API int32_t rans_rdoq_prune_blocks_ex(
     const float *blks,
     int16_t *q_blocks,
